@@ -177,6 +177,8 @@ export function submitRealtimeClientCommand(input: {
   readonly engineAdapters?: readonly MatchRoomEngineAdapter[]
   readonly receivedAt?: string
   readonly clock?: MatchRoomClockSource
+  /** Shuffle source for server-side mulligans; defaults to Web Crypto. */
+  readonly random?: () => number
 }): RealtimeClientCommandResult {
   const transportValidation = validateRealtimeClientCommand(input)
 
@@ -198,7 +200,11 @@ export function submitRealtimeClientCommand(input: {
         kind: 'participant',
         participantId: input.command.participantId,
       },
-      command: input.command.payload,
+      command: resolveServerMulliganPayload(
+        input.document,
+        input.command.payload,
+        input.random ?? cryptoRandom,
+      ),
     },
     {
       ...(input.engineAdapters === undefined
@@ -609,5 +615,70 @@ function validateRealtimeClientCommand(input: {
     }
   }
 
+  if (
+    command.payload.kind === 'choice_response' &&
+    command.payload.submission.response.type === 'answer.mulligan'
+  ) {
+    // A full mulligan answer names the new deck order; only the server may
+    // decide that. Clients send the cards to return (answer.pieces / pass).
+    return {
+      ok: false,
+      code: 'client_system_action_forbidden',
+      message: `Realtime client command ${command.commandId} cannot choose the deck order; send the cards to return and the server shuffles.`,
+    }
+  }
+
   return { ok: true }
+}
+
+/**
+ * Turns a participant's mulligan pick (answer.pieces, or a pass to keep the
+ * hand) into the engine's answer.mulligan, shuffling the deck on the server.
+ */
+function resolveServerMulliganPayload(
+  document: SerializableMatchSessionDocument,
+  payload: RealtimeClientCommand['payload'],
+  random: () => number,
+): RealtimeClientCommand['payload'] {
+  const request = document.room.engineState?.pendingRequests[0]
+
+  if (
+    payload.kind !== 'choice_response' ||
+    request?.type !== 'mulligan.select_cards' ||
+    payload.submission.response.requestId !== request.requestId ||
+    (payload.submission.response.type !== 'answer.pieces' &&
+      payload.submission.response.type !== 'answer.pass')
+  ) {
+    return payload
+  }
+
+  const response = payload.submission.response
+  const returned =
+    response.type === 'answer.pieces' ? response.selectedPieceIds : []
+  const deck = [...request.currentDeckPieceIds, ...returned]
+
+  for (let index = deck.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(random() * (index + 1))
+    ;[deck[index], deck[swap]] = [deck[swap]!, deck[index]!]
+  }
+
+  return {
+    kind: 'choice_response',
+    submission: {
+      ...payload.submission,
+      response: {
+        requestId: response.requestId,
+        responderPlayerId: response.responderPlayerId,
+        type: 'answer.mulligan',
+        returnedPieceIds: returned,
+        shuffledDeckPieceIds: deck,
+      },
+    },
+  }
+}
+
+function cryptoRandom(): number {
+  const buffer = new Uint32Array(1)
+  globalThis.crypto.getRandomValues(buffer)
+  return buffer[0]! / 2 ** 32
 }

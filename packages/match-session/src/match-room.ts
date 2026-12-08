@@ -7,7 +7,7 @@ import {
   isPlayerGameAction,
   isSystemGameAction,
   premiumFormatAdapter,
-  resolveNextMandatoryBattleAction,
+  resolveNextMandatoryAction,
   standardFormatAdapter,
   vPremiumFormatAdapter,
 } from '@web-vg/rules-core'
@@ -492,7 +492,7 @@ export function advanceMandatoryMatchRoomFlow(
       break
     }
 
-    const action = resolveNextMandatoryBattleAction(current.engineState)
+    const action = resolveNextMandatoryAction(current.engineState)
 
     if (action === undefined) {
       break

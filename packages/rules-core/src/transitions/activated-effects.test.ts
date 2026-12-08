@@ -56,6 +56,43 @@ const SLOT_P1_RIGHT = 'slot-p1-right' as ZoneSlotId
 const SLOT_P2_LEFT = 'slot-p2-left' as ZoneSlotId
 const SLOT_P2_RIGHT = 'slot-p2-right' as ZoneSlotId
 
+describe('activated effect source zones', () => {
+  it('refuses an [ACT] whose card is not in one of its activation zones', () => {
+    const base = defineActivatedEffect('vanguard-only', [
+      {
+        kind: 'search',
+        from: { player: 'source_controller', kind: 'deck' },
+        to: { player: 'source_controller', kind: 'hand' },
+        selection: 'request',
+        minSelections: 1,
+        maxSelections: 1,
+      },
+    ])
+    // Same effect, usable only while the card is the vanguard.
+    const vanguardOnly = defineEffectDefinition({
+      ...base,
+      activationZones: ['vanguard_circle'],
+    })
+    // The source card starts in hand.
+    const state = makeActivatedState({
+      sourceEffectDefinitionIds: [vanguardOnly.id],
+    })
+    const result = applyGameAction(
+      state,
+      {
+        expectedRevision: state.revision,
+        action: activateAction(vanguardOnly.id),
+      },
+      { activatedEffects: runtimeEnvironment(vanguardOnly) },
+    )
+
+    expect(result.status).toBe('invalid')
+    expect(result.status === 'invalid' ? result.message : '').toMatch(
+      /only be activated from vanguard_circle, not hand/,
+    )
+  })
+})
+
 describe('activated Standard effect runtime foundation', () => {
   it('activates a bound manual effect, pauses on choose.pieces, and resumes the same effect flow', () => {
     const searchEffect = defineActivatedEffect('runtime-search', [

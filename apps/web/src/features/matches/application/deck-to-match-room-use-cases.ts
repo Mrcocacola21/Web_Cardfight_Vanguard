@@ -13,6 +13,7 @@ import {
   appendAcceptedMatchRoomCommandToHistory,
   createDeckBackedGameState,
   createMatchRoom,
+  advanceMandatoryMatchRoomFlow,
   initializeMatchRoom,
   submitMatchRoomCommand,
   type MatchDeckValidationProof,
@@ -900,14 +901,30 @@ function startInitializedRoom(input: {
     }
   }
 
+  history = appendAcceptedMatchRoomCommandToHistory({
+    history,
+    result: start,
+    recordedAt: input.recordedAt,
+  })
+
+  // Open the first mulligan right away: players cannot send system actions.
+  const flow = advanceMandatoryMatchRoomFlow(start.room, {
+    engineAdapters: matchEngineAdapters,
+    submittedAt: input.recordedAt,
+  })
+
+  for (const step of flow.results) {
+    history = appendAcceptedMatchRoomCommandToHistory({
+      history,
+      result: step,
+      recordedAt: input.recordedAt,
+    })
+  }
+
   return {
     ok: true,
-    room: start.room,
-    history: appendAcceptedMatchRoomCommandToHistory({
-      history,
-      result: start,
-      recordedAt: input.recordedAt,
-    }),
+    room: flow.room,
+    history,
   }
 }
 

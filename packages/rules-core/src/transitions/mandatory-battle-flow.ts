@@ -1,4 +1,5 @@
 import type {
+  BeginMulliganAction,
   DamageCheckAction,
   DriveCheckAction,
   ResolveCombatAction,
@@ -11,6 +12,8 @@ import {
   findOwnedZoneByKind,
   findPieceLocation,
 } from '../state'
+
+import { MULLIGAN_COMPLETED_FLAG_KEY } from './draw-shuffle-mulligan'
 
 export type MandatoryBattleAction =
   | DriveCheckAction
@@ -130,4 +133,64 @@ export function resolveNextMandatoryBattleAction(
     default:
       return undefined
   }
+}
+
+/**
+ * The next step no player decides, in or out of battle: open each player's
+ * mulligan in the pregame phase (starting with the turn player), then the
+ * battle steps of resolveNextMandatoryBattleAction. A match server runs these
+ * after every accepted command, since clients may not send system actions.
+ */
+export function resolveNextMandatoryAction(
+  state: GameState,
+): MandatoryAction | undefined {
+  return (
+    resolveNextMulliganAction(state) ?? resolveNextMandatoryBattleAction(state)
+  )
+}
+
+export type MandatoryAction = MandatoryBattleAction | BeginMulliganAction
+
+function resolveNextMulliganAction(
+  state: GameState,
+): BeginMulliganAction | undefined {
+  if (
+    state.status !== 'in_progress' ||
+    state.pendingRequests.length > 0 ||
+    state.battle !== undefined ||
+    state.turn.phase !== 'pregame'
+  ) {
+    return undefined
+  }
+
+  const index = buildGameStateIndex(state)
+  const ordered = [...state.players].sort((left, right) =>
+    left.playerId === state.turn.turnPlayerId
+      ? -1
+      : right.playerId === state.turn.turnPlayerId
+        ? 1
+        : left.seat - right.seat,
+  )
+
+  for (const player of ordered) {
+    const done = player.flags.some(
+      (flag) => flag.key === MULLIGAN_COMPLETED_FLAG_KEY && flag.enabled,
+    )
+    const hand = findOwnedZoneByKind(index, player, 'hand')
+    const deck = findOwnedZoneByKind(index, player, 'deck')
+
+    if (!done && hand !== undefined && deck !== undefined) {
+      return {
+        actionId:
+          `auto:mulligan:${player.playerId}:r${state.revision}` as ActionId,
+        type: 'system.begin_mulligan',
+        actor: { kind: 'system', system: 'match-setup' },
+        playerId: player.playerId,
+        handZoneId: hand.zoneId,
+        deckZoneId: deck.zoneId,
+      }
+    }
+  }
+
+  return undefined
 }

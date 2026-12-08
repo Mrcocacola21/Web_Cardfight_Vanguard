@@ -15,6 +15,7 @@ import type {
   GamePieceStatusState,
   GameState,
   PlayerState,
+  ZoneKind,
   ZoneState,
 } from '../state'
 import {
@@ -116,6 +117,34 @@ export const KAIRI_PLACED_POWER_EFFECT_IDENTITY = createEffectIdentity(
   'standard-slice',
   'kairi.placed-power',
 )
+
+const ON_VANGUARD = ['vanguard_circle'] as const
+const ON_BOARD = ['vanguard_circle', 'rear_guard_circle'] as const
+
+/**
+ * Where each [ACT] can be used from. Vanguard abilities need the card on
+ * (VC); orders and from-hand effects name their zones explicitly.
+ */
+const ACTIVATION_ZONES: Readonly<Record<string, readonly string[]>> = {
+  [REGUREGNUS_CALL_OF_DEEP_LANDS_EFFECT_IDENTITY.id]: ['hand', 'drop'],
+  [REGUREGNUS_DROP_CALL_EFFECT_IDENTITY.id]: ON_BOARD,
+  [REGUREGNUS_BATTLE_REPLACE_EFFECT_IDENTITY.id]: ON_VANGUARD,
+  [HEARTLURU_SOUL_CALL_EFFECT_IDENTITY.id]: ON_VANGUARD,
+  [YOUTHBERK_REVOLDRESS_EFFECT_IDENTITY.id]: ['hand', 'drop'],
+  [PRISON_CAPTURE_EFFECT_IDENTITY.id]: ON_VANGUARD,
+  [PRISON_RELEASE_EFFECT_IDENTITY.id]: ['prison'],
+  [VYRGILLA_REWRITE_EFFECT_IDENTITY.id]: ['hand'],
+  [KAIRI_ATTACK_SEQUENCE_EFFECT_IDENTITY.id]: ON_VANGUARD,
+  [KAIRI_CHOICE_BOUNCE_EFFECT_IDENTITY.id]: ON_VANGUARD,
+  [KAIRI_REPLAY_EFFECT_IDENTITY.id]: ON_VANGUARD,
+}
+
+function activationZonesFor(
+  identity: ReturnType<typeof createEffectIdentity>,
+): { readonly activationZones?: readonly ZoneKind[] } {
+  const zones = ACTIVATION_ZONES[identity.id]
+  return zones === undefined ? {} : { activationZones: zones }
+}
 
 export const REGUREGNUS_BATTLE_REPLACE_HANDLER_KEY = createEffectHandlerKey(
   'standard-slice.reguregnus.battle-replace',
@@ -861,6 +890,7 @@ function defineActivatedDeclarativeEffect(
       },
     },
     tags: tags.map(createEffectTag),
+    ...activationZonesFor(identity),
   })
 }
 
@@ -890,6 +920,7 @@ function defineActivatedTypedEffect(
       },
     },
     tags: tags.map(createEffectTag),
+    ...activationZonesFor(identity),
   })
 }
 

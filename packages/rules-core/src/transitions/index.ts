@@ -52,5 +52,11 @@ export type {
   TransitionResultStatus,
 } from './transition'
 
-export { resolveNextMandatoryBattleAction } from './mandatory-battle-flow'
-export type { MandatoryBattleAction } from './mandatory-battle-flow'
+export {
+  resolveNextMandatoryAction,
+  resolveNextMandatoryBattleAction,
+} from './mandatory-battle-flow'
+export type {
+  MandatoryAction,
+  MandatoryBattleAction,
+} from './mandatory-battle-flow'

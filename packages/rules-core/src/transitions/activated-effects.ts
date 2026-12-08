@@ -514,6 +514,25 @@ function prepareActivatedEffect(
     }
   }
 
+  const sourceZoneKind = findPieceLocation(stateIndex, sourcePiece.pieceId)
+    ?.zone.kind
+
+  if (
+    effectDefinition.activationZones !== undefined &&
+    (sourceZoneKind === undefined ||
+      !effectDefinition.activationZones.includes(sourceZoneKind))
+  ) {
+    return {
+      ok: false,
+      result: createInvalidTransitionResult(
+        transitionId,
+        currentState,
+        'invalid_action',
+        `Effect ${effectDefinition.id} can only be activated from ${effectDefinition.activationZones.join(' / ')}, not ${sourceZoneKind ?? 'outside the game'}.`,
+      ),
+    }
+  }
+
   return {
     ok: true,
     value: {
