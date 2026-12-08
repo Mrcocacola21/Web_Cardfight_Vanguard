@@ -35,7 +35,7 @@ import {
 import { resolveDeckOutLoss, shouldResolveDeckOutLoss } from './deck-out'
 import { createPieceMovedEvents } from './zone-transfer'
 
-const MULLIGAN_COMPLETED_FLAG_KEY = 'mulligan_completed' as PlayerFlagKey
+export const MULLIGAN_COMPLETED_FLAG_KEY = 'mulligan_completed' as PlayerFlagKey
 
 export function applyShuffleZoneTransition(
   transitionId: TransitionId,

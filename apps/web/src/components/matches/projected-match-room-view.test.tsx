@@ -463,6 +463,64 @@ describe('ProjectedMatchRoomView', () => {
     expect(within(battle).getByText('Guard step is open')).toBeVisible()
   })
 
+  it('tells the attacker it is waiting for the defender to guard', () => {
+    const room = createProjectedClientRoom()
+    const attackerZone = room.board.currentSide?.battlefieldZones.find(
+      (zone) => zone.role === 'vanguard',
+    )
+    const attacker = attackerZone?.pieces[0]
+
+    if (attackerZone === undefined || attacker === undefined) {
+      throw new Error('Expected projected attacker fixture.')
+    }
+
+    const battleRoom = {
+      ...room,
+      pendingRequests: [],
+      legalActions: [],
+      turn: {
+        ...room.turn,
+        turnPlayerId: LOCAL_MATCH_PLAYER_ONE_ID,
+        phase: 'battle' as GameState['turn']['phase'],
+      },
+      battle: {
+        battleId: 'battle-waiting-guard' as BattleId,
+        status: 'attack_declared' as const,
+        attackingPlayerId: LOCAL_MATCH_PLAYER_ONE_ID,
+        defendingPlayerId: LOCAL_MATCH_PLAYER_TWO_ID,
+        attacker: {
+          refId: attacker.refId,
+          visibility: attacker.visibility,
+          ...(attacker.pieceId === undefined
+            ? {}
+            : { pieceId: attacker.pieceId }),
+        },
+        attackerZoneId: attackerZone.zoneId,
+        target: {
+          kind: 'player' as const,
+          playerId: LOCAL_MATCH_PLAYER_TWO_ID,
+        },
+        guardPieces: [],
+      },
+    }
+
+    render(
+      <ProjectedMatchRoomView
+        room={battleRoom}
+        actions={createProjectedMatchActionsProjection(battleRoom)}
+      />,
+    )
+
+    const context = screen.getByRole('region', { name: 'Match context' })
+
+    expect(
+      within(context).getByText(/^Waiting for .+ to guard\.$/),
+    ).toBeVisible()
+    expect(
+      within(context).queryByText('Choose one of your available actions.'),
+    ).toBeNull()
+  })
+
   it('shows stale and recovery feedback in player-readable language', () => {
     const room = createProjectedClientRoom()
 

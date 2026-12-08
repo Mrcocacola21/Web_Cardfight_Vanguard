@@ -67,9 +67,19 @@ describe('createDeckToMatchRoomUseCase', () => {
         }),
       ]),
     )
-    expect(loaded.data.session.room.engineState?.status).toBe('in_progress')
+    // Started, and the server already opened the first player's mulligan.
+    expect(loaded.data.session.room.engineState?.status).toBe('awaiting_choice')
+    expect(
+      loaded.data.session.room.engineState?.pendingRequests[0],
+    ).toMatchObject({
+      type: 'mulligan.select_cards',
+      responderPlayerId: `${ROOM_ID}:player:1`,
+    })
     expect(JSON.stringify(loaded.data.session.history)).toContain(
       '"type":"match.started"',
+    )
+    expect(JSON.stringify(loaded.data.session.history)).toContain(
+      '"type":"mulligan.started"',
     )
   })
 

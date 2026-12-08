@@ -8,7 +8,8 @@ const migrationSource = readFileSync(
     import.meta.url,
   ),
   'utf8',
-)
+  // Windows checkouts (core.autocrlf) turn LF into CRLF; compare as LF.
+).replace(/\r\n/g, '\n')
 
 const canonicalGameplayTables = [
   'match_rooms',

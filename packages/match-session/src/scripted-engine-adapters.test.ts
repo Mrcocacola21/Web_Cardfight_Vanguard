@@ -17,6 +17,7 @@ import {
 import type { CardId, UserId } from '@web-vg/shared'
 
 import {
+  advanceMandatoryMatchRoomFlow,
   createMatchRoom,
   createScriptedMatchRoomEngineAdapters,
   initializeMatchRoom,
@@ -194,6 +195,103 @@ describe('server-driven battle flow', () => {
     expect(finalState.battle).toBeUndefined()
     expect(zoneOf(finalState, target)).toBe(zone(P2, 'drop'))
     expect(zoneOf(finalState, DECK_TOP)).toBe(zone(P1, 'hand'))
+  })
+})
+
+describe('server-run mulligan', () => {
+  function pregameDocument() {
+    const opened = advanceMandatoryMatchRoomFlow(
+      makeRoom({ phase: 'pregame' }) as Parameters<
+        typeof advanceMandatoryMatchRoomFlow
+      >[0],
+      {
+        engineAdapters: scriptedAdapters,
+        submittedAt: '2026-11-26T09:03:00.000Z',
+      },
+    )
+
+    return makeDocument(opened.room)
+  }
+
+  it('opens the turn player mulligan, takes only the returned cards, shuffles on the server, then opens the next mulligan', () => {
+    const document = pregameDocument()
+    const request = roomState(document).pendingRequests[0]!
+
+    expect(request).toMatchObject({
+      type: 'mulligan.select_cards',
+      responderPlayerId: P1,
+    })
+
+    const result = submitRealtimeClientCommand({
+      document,
+      command: {
+        commandId: 'mulligan-1' as RealtimeClientCommand['commandId'],
+        roomId: document.room.roomId,
+        participantId: PARTICIPANT_1,
+        payload: {
+          kind: 'choice_response',
+          submission: {
+            expectedRevision: roomState(document).revision,
+            response: {
+              requestId: request.requestId,
+              responderPlayerId: P1,
+              type: 'answer.pieces',
+              selectedPieceIds: [SQUIRE],
+            },
+          },
+        },
+      },
+      engineAdapters: scriptedAdapters,
+      receivedAt: '2026-11-26T09:03:00.000Z',
+      random: () => 0,
+    })
+
+    expect(result.status).toBe('accepted')
+
+    const state = roomState(result.document)
+    // Squire went back and one card was drawn: the hand size is unchanged.
+    expect(
+      state.zones.find((candidate) => candidate.zoneId === zone(P1, 'hand'))
+        ?.occupants,
+    ).toHaveLength(1)
+    // The server immediately opened the second player's mulligan.
+    expect(state.pendingRequests[0]).toMatchObject({
+      type: 'mulligan.select_cards',
+      responderPlayerId: P2,
+    })
+  })
+
+  it('refuses a client that tries to choose the deck order itself', () => {
+    const document = pregameDocument()
+    const request = roomState(document).pendingRequests[0]!
+    const result = submitRealtimeClientCommand({
+      document,
+      command: {
+        commandId: 'mulligan-cheat' as RealtimeClientCommand['commandId'],
+        roomId: document.room.roomId,
+        participantId: PARTICIPANT_1,
+        payload: {
+          kind: 'choice_response',
+          submission: {
+            expectedRevision: roomState(document).revision,
+            response: {
+              requestId: request.requestId,
+              responderPlayerId: P1,
+              type: 'answer.mulligan',
+              returnedPieceIds: [],
+              shuffledDeckPieceIds: [DECK_TOP],
+            },
+          },
+        },
+      },
+      engineAdapters: scriptedAdapters,
+      receivedAt: '2026-11-26T09:03:00.000Z',
+    })
+
+    expect(result).toMatchObject({
+      status: 'invalid',
+      code: 'client_system_action_forbidden',
+    })
   })
 })
 

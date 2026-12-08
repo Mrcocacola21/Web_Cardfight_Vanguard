@@ -420,6 +420,25 @@ function buildPendingRequestActions(
     )
   }
 
+  if (request.type === 'mulligan.select_cards') {
+    // Returning cards is picked on the table in the choice panel; this keeps
+    // the whole hand. The server shuffles the deck either way.
+    actions.push(
+      createChoiceResponseAction({
+        state,
+        id: 'choice.mulligan-keep',
+        label: 'Keep hand',
+        description: 'Keep your whole opening hand.',
+        response: {
+          requestId: request.requestId,
+          responderPlayerId: request.responderPlayerId,
+          type: 'answer.pass',
+          reason: 'pass',
+        },
+      }),
+    )
+  }
+
   if (actions.length > 0) {
     return actions
   }

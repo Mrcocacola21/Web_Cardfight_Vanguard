@@ -466,9 +466,10 @@ function MatchContextPanel({
     requestPrompt ??
     (room.status === 'completed'
       ? 'The room is complete.'
-      : room.turn.turnPlayerId === room.viewer.playerId
-        ? 'Choose one of your available actions.'
-        : `Waiting for ${resolvePlayerLabel(room, room.turn.turnPlayerId)}.`)
+      : (resolveBattleWaitingText(room) ??
+        (room.turn.turnPlayerId === room.viewer.playerId
+          ? 'Choose one of your available actions.'
+          : `Waiting for ${resolvePlayerLabel(room, room.turn.turnPlayerId)}.`)))
   const deadline = createActiveDeadlineSummary(room)
   const timeoutNotice = createTimeoutNotice(room)
 
@@ -1362,11 +1363,14 @@ function createChoiceSubmission(
         message: 'Use Accept or Decline for this confirmation.',
       }
     case 'mulligan.select_cards':
-      return {
-        ok: false,
-        message:
-          'Mulligan submission still requires server-owned deck order; use the available mulligan action when it is offered.',
-      }
+      // Send only the cards to return (none keeps the hand); the server
+      // shuffles the deck, so the client never chooses the deck order.
+      return createChoiceSubmissionResult(request, {
+        requestId: request.requestId,
+        responderPlayerId: request.responderPlayerId,
+        type: 'answer.pieces',
+        selectedPieceIds,
+      })
   }
 }
 
@@ -1708,6 +1712,36 @@ function resolvePlayerLabel(
     room.playerSummaries.find((player) => player.playerId === playerId)
       ?.label ?? playerId
   )
+}
+
+/**
+ * Before guard is decided, the attack waits on the defender: say so to both
+ * players instead of "choose an action" to an attacker who has none left.
+ */
+function resolveBattleWaitingText(
+  room: ProjectedMatchRoomClientState,
+): string | null {
+  const battle = room.battle
+
+  if (
+    battle === undefined ||
+    (battle.status !== 'attack_declared' && battle.status !== 'boost_declared')
+  ) {
+    return null
+  }
+
+  const viewer = room.viewer.playerId
+
+  if (battle.defendingPlayerId === viewer) {
+    return 'You are being attacked: open the guard step to guard or pass.'
+  }
+
+  const defender = resolvePlayerLabel(room, battle.defendingPlayerId)
+  const canBoost = room.legalActions.some((action) => action.kind === 'boost')
+
+  return canBoost
+    ? `Boost the attack, or wait for ${defender} to guard.`
+    : `Waiting for ${defender} to guard.`
 }
 
 function resolvePieceLabel(

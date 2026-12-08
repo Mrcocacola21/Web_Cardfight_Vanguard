@@ -675,10 +675,12 @@ export {
   TURN_PHASE_RIDE,
   TURN_PHASE_STAND,
   VANGUARD_TURN_PHASES,
+  resolveNextMandatoryAction,
   resolveNextMandatoryBattleAction,
 } from './transitions'
 export type {
   ActionTransitionInput,
+  MandatoryAction,
   MandatoryBattleAction,
   AppliedTransitionResult,
   BlockedTransitionCode,

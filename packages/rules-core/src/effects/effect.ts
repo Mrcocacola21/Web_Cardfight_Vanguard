@@ -305,6 +305,12 @@ export interface EffectDefinition {
   readonly resolution: EffectResolutionDescriptor
   readonly keywords?: readonly Keyword[]
   readonly tags?: readonly EffectTag[]
+  /**
+   * Activated effects only: zones the source card must be in to activate,
+   * e.g. ['vanguard_circle'] for a (VC) ability or ['hand', 'drop'] for an
+   * order used from hand or drop. Omitted: no zone restriction.
+   */
+  readonly activationZones?: readonly ZoneKind[]
 }
 
 export type TypedEffectDefinition = EffectDefinition & {
@@ -411,6 +417,11 @@ export function defineEffectDefinition(
       ? {}
       : {
           tags: freezeArray(definition.tags),
+        }),
+    ...(definition.activationZones === undefined
+      ? {}
+      : {
+          activationZones: freezeArray(definition.activationZones),
         }),
   }
 
