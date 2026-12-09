@@ -44,6 +44,8 @@ import {
 import { movePiecesByIdBetweenZones } from './ordered-zone-operations'
 import {
   applyRestPieceStateChange,
+  hasGrantedKeyword,
+  hasPieceRestriction,
   LOCKED_PIECE_FLAG,
   resolveGamePieceStatusState,
 } from './piece-state-flags'
@@ -165,6 +167,17 @@ export function applyDeclareAttackTransition(
       currentState,
       'invalid_action',
       `Action ${action.type} requires attacker piece ${action.attackerPieceId} to be on a front-row battlefield circle.`,
+    )
+  }
+
+  if (
+    hasPieceRestriction(currentState, action.attackerPieceId, 'cannot_attack')
+  ) {
+    return createInvalidTransitionResult(
+      transitionId,
+      currentState,
+      'invalid_action',
+      `Attacker piece ${action.attackerPieceId} cannot attack.`,
     )
   }
 
@@ -330,6 +343,17 @@ export function applyCommitBoostTransition(
       currentState,
       'invalid_action_reference',
       `Action ${action.type} cannot use booster piece ${action.boosterPieceId} for player ${action.actor.playerId}.`,
+    )
+  }
+
+  if (
+    hasPieceRestriction(currentState, action.boosterPieceId, 'cannot_boost')
+  ) {
+    return createInvalidTransitionResult(
+      transitionId,
+      currentState,
+      'invalid_action',
+      `Booster piece ${action.boosterPieceId} cannot boost.`,
     )
   }
 
@@ -965,7 +989,14 @@ function isLegalInterceptPiece(
     return false
   }
 
-  if (location.piece.keywords?.includes(INTERCEPT_KEYWORD) === true) {
+  if (hasPieceRestriction(currentState, pieceId, 'cannot_intercept')) {
+    return false
+  }
+
+  if (
+    location.piece.keywords?.includes(INTERCEPT_KEYWORD) === true ||
+    hasGrantedKeyword(currentState, pieceId, 'intercept')
+  ) {
     return true
   }
 
@@ -1065,6 +1096,13 @@ function resolveDefendingPlayerId(
     return {
       code: 'invalid_action',
       message: `Attack target piece ${target.pieceId} cannot be chosen while it is locked.`,
+    }
+  }
+
+  if (hasPieceRestriction(currentState, target.pieceId, 'cannot_be_attacked')) {
+    return {
+      code: 'invalid_action',
+      message: `Attack target piece ${target.pieceId} cannot be attacked.`,
     }
   }
 

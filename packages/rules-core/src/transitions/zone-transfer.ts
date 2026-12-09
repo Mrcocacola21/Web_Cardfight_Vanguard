@@ -1,6 +1,11 @@
 import type { ActionId, EventId, TransitionId } from '../contracts'
 import type { EventOrigin, PieceMovedEvent } from '../events'
-import type { GamePieceStatusState, GameState, ZoneState } from '../state'
+import type {
+  GamePieceStatusState,
+  GameState,
+  PieceReplacementRule,
+  ZoneState,
+} from '../state'
 import type { ZoneTransferIntent, ZoneTransferRecord } from '../transfers'
 import {
   applyZoneTransferFlagLifecycleDecision,
@@ -8,6 +13,7 @@ import {
   type ZoneTransferFlagLifecycleDecision,
 } from '../transfers/flag-lifecycle'
 
+import { OptionalReplacementQuestion } from './optional-replacement'
 import { relocatePieceBetweenZones } from './zone-relocation'
 
 interface SuccessfulZoneTransfer {
@@ -97,6 +103,10 @@ export function resolveZoneTransfer(
  * redirect the transfer before it happens: e.g. "if this unit would be
  * retired, put it into your soul instead". The reason becomes
  * `replaced:<original reason>` so retire-watchers do not fire.
+ *
+ * An optional rule ("you may ... instead") applies only if the owner said
+ * yes in `state.replacementDecisions`; with no answer yet it throws
+ * `OptionalReplacementQuestion` so the reducer can ask first.
  */
 function applyReplacementEffects(
   state: GameState,
@@ -106,21 +116,47 @@ function applyReplacementEffects(
     (candidate) => candidate.pieceId === transfer.pieceId,
   )
 
-  if (piece?.replacements === undefined || transfer.reason !== 'retire') {
+  if (
+    piece?.replacements === undefined ||
+    piece.replacements.length === 0 ||
+    transfer.reason.startsWith('replaced:')
+  ) {
     return transfer
   }
 
   const fromZone = state.zones.find(
     (zone) => zone.zoneId === transfer.from.zoneId,
   )
-  const rule = piece.replacements.find(
-    (candidate) =>
-      candidate.replaces === 'retire' &&
+  const toZone = state.zones.find((zone) => zone.zoneId === transfer.to.zoneId)
+  const ownerId = piece.ownerPlayerId
+  const rule = piece.replacements.find((candidate, ruleIndex) => {
+    const matches =
+      replacementMatches(candidate.replaces, transfer, toZone) &&
+      toZone?.kind !== candidate.toZoneKind &&
       (candidate.whileInZoneKinds === undefined ||
         (fromZone !== undefined &&
-          candidate.whileInZoneKinds.includes(fromZone.kind))),
-  )
-  const ownerId = piece.ownerPlayerId
+          candidate.whileInZoneKinds.includes(fromZone.kind)))
+
+    if (!matches || candidate.optional !== true || ownerId === undefined) {
+      return matches
+    }
+
+    const decision = state.replacementDecisions?.find(
+      (entry) =>
+        entry.pieceId === transfer.pieceId && entry.ruleIndex === ruleIndex,
+    )
+
+    if (decision === undefined) {
+      throw new OptionalReplacementQuestion(
+        transfer.pieceId,
+        ruleIndex,
+        ownerId,
+        candidate.prompt,
+      )
+    }
+
+    return decision.accepted
+  })
   const destination =
     rule === undefined || ownerId === undefined
       ? undefined
@@ -140,6 +176,21 @@ function applyReplacementEffects(
         ? { zoneId: destination.zoneId, position: 0 }
         : { zoneId: destination.zoneId },
     reason: `replaced:${transfer.reason}`,
+  }
+}
+
+function replacementMatches(
+  event: PieceReplacementRule['replaces'],
+  transfer: ZoneTransferIntent,
+  toZone: ZoneState | undefined,
+): boolean {
+  switch (event) {
+    case 'retire':
+    case 'bounce':
+    case 'bind':
+      return transfer.reason === event
+    case 'put_into_drop':
+      return toZone?.kind === 'drop'
   }
 }
 

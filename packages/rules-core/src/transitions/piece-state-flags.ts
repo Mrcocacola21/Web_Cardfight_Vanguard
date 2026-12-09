@@ -69,6 +69,67 @@ export function resolveGamePieceStatusState(
   )
 }
 
+/** What a CONT ability (or a timed flag) can forbid a unit from doing. */
+export const PIECE_RESTRICTIONS = [
+  'cannot_attack',
+  'cannot_boost',
+  'cannot_intercept',
+  'cannot_be_attacked',
+  'cannot_be_hit',
+] as const
+
+export type PieceRestriction = (typeof PIECE_RESTRICTIONS)[number]
+
+/** Keywords a CONT ability can give a unit. */
+export const GRANTABLE_KEYWORDS = ['intercept', 'resist'] as const
+
+export type GrantableKeyword = (typeof GRANTABLE_KEYWORDS)[number]
+
+export function restrictionFlag(restriction: PieceRestriction): string {
+  return `restrict:${restriction}`
+}
+
+export function grantedKeywordFlag(keyword: GrantableKeyword): string {
+  return `keyword:${keyword}`
+}
+
+function hasStatusOrContinuousFlag(
+  currentState: GameState,
+  pieceId: GamePieceState['pieceId'],
+  flag: string,
+): boolean {
+  const status = resolveGamePieceStatusState(currentState, pieceId)
+
+  return (
+    (status.flags as readonly string[]).includes(flag) ||
+    status.continuousFlags?.includes(flag) === true
+  )
+}
+
+export function hasPieceRestriction(
+  currentState: GameState,
+  pieceId: GamePieceState['pieceId'],
+  restriction: PieceRestriction,
+): boolean {
+  return hasStatusOrContinuousFlag(
+    currentState,
+    pieceId,
+    restrictionFlag(restriction),
+  )
+}
+
+export function hasGrantedKeyword(
+  currentState: GameState,
+  pieceId: GamePieceState['pieceId'],
+  keyword: GrantableKeyword,
+): boolean {
+  return hasStatusOrContinuousFlag(
+    currentState,
+    pieceId,
+    grantedKeywordFlag(keyword),
+  )
+}
+
 export function hasGamePieceFlag(
   currentState: GameState,
   pieceId: GamePieceState['pieceId'],

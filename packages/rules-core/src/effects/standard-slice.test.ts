@@ -140,7 +140,7 @@ describe('Standard vertical-slice critical deck handlers', () => {
       p1Damage: [damageA, damageB],
       battle: activeBattle(currentVanguard.id),
     })
-    const result = expectApplied(
+    const activation = expectApplied(
       applyGameAction(state, {
         expectedRevision: state.revision,
         action: activate(
@@ -151,6 +151,44 @@ describe('Standard vertical-slice critical deck handlers', () => {
         ),
       }),
     )
+    const costRequest = activation.nextState.pendingRequests[0]
+
+    // Two face-up damage cards: the player picks which one pays the cost.
+    expect(costRequest).toMatchObject({
+      type: 'choose.pieces',
+      responderPlayerId: PLAYER_1,
+      purpose: 'cost',
+      eligiblePieceIds: [damageA.id, damageB.id],
+      minSelections: 1,
+      maxSelections: 1,
+    })
+    expect(zonePieceIds(activation.nextState, ZONE_P1_REAR)).toEqual([
+      rearA.id,
+      rearB.id,
+    ])
+
+    const rejected = applyGameChoiceResponse(activation.nextState, {
+      expectedRevision: activation.nextState.revision,
+      response: {
+        requestId: costRequest?.requestId as RequestId,
+        responderPlayerId: PLAYER_1,
+        type: 'answer.pieces',
+        selectedPieceIds: [rearA.id],
+      },
+    })
+
+    expect(isAppliedTransitionResult(rejected)).toBe(false)
+
+    const retired = answerPieces(activation, [damageB.id])
+
+    // Exactly two rear-guards retire without asking; the ride target is chosen.
+    expect(retired.nextState.pendingRequests[0]).toMatchObject({
+      type: 'choose.pieces',
+      purpose: 'target',
+      eligiblePieceIds: [replacement.id, rearA.id, rearB.id],
+    })
+
+    const result = answerPieces(retired, [replacement.id])
 
     expect(zonePieceIds(result.nextState, ZONE_P1_VANGUARD)).toEqual([
       replacement.id,
@@ -162,9 +200,13 @@ describe('Standard vertical-slice critical deck handlers', () => {
       rearA.id,
       rearB.id,
     ])
-    expect(pieceStatus(result.nextState, damageA.id)?.flags).toContain(
+    expect(pieceStatus(result.nextState, damageB.id)?.flags).toContain(
       FACE_DOWN_DAMAGE_FLAG,
     )
+    expect(
+      pieceStatus(result.nextState, damageA.id)?.flags ?? [],
+    ).not.toContain(FACE_DOWN_DAMAGE_FLAG)
+    expect(result.nextState.effectContinuations ?? []).toEqual([])
     expect(pieceStatus(result.nextState, replacement.id)?.flags).toContain(
       'standard-slice.drive-minus-two.until-end-of-turn',
     )
@@ -332,7 +374,7 @@ describe('Standard vertical-slice critical deck handlers', () => {
       capturedA.id,
     ])
 
-    const released = expectApplied(
+    const releaseStart = expectApplied(
       applyGameAction(captured.nextState, {
         expectedRevision: captured.nextState.revision,
         action: activate(
@@ -344,9 +386,21 @@ describe('Standard vertical-slice critical deck handlers', () => {
       }),
     )
 
+    // The released card's owner picks its circle.
+    expect(releaseStart.nextState.pendingRequests[0]).toMatchObject({
+      type: 'choose.zone',
+      responderPlayerId: PLAYER_2,
+      eligibleZones: [{ zoneId: ZONE_P2_REAR }],
+    })
+
+    const released = answerSlot(releaseStart, ZONE_P2_REAR, P2_BACK_RIGHT)
+
     expect(zonePieceIds(released.nextState, ZONE_P2_REAR)).toEqual([
       capturedA.id,
     ])
+    expect(slotOf(released.nextState, ZONE_P2_REAR, capturedA.id)).toBe(
+      P2_BACK_RIGHT,
+    )
 
     const attack = expectApplied(
       applyGameAction(
@@ -493,7 +547,7 @@ describe('Standard vertical-slice critical deck handlers', () => {
       handB.id,
     ])
 
-    const sequence = expectApplied(
+    const sequenceStart = expectApplied(
       applyGameAction(state, {
         expectedRevision: state.revision,
         action: activate(
@@ -503,6 +557,40 @@ describe('Standard vertical-slice critical deck handlers', () => {
           'kairi-attack-sequence',
         ),
       }),
+    )
+
+    // Exactly two rear-guards bounce without asking; which two of the four
+    // hand cards come back is the player's call.
+    expect(sequenceStart.nextState.pendingRequests[0]).toMatchObject({
+      type: 'choose.pieces',
+      eligiblePieceIds: [handA.id, handB.id, rearA.id, rearB.id],
+      minSelections: 2,
+      maxSelections: 2,
+    })
+
+    const picked = answerPieces(sequenceStart, [handA.id, handB.id])
+    const firstCircle = picked.nextState.pendingRequests[0]
+
+    expect(firstCircle).toMatchObject({ type: 'choose.zone' })
+
+    // A circle cannot be picked twice.
+    const secondStart = answerSlot(picked, ZONE_P1_REAR, P1_BACK_LEFT)
+    const second = secondStart.nextState.pendingRequests[0]
+
+    expect(second?.type).toBe('choose.zone')
+    expect(
+      second?.type === 'choose.zone'
+        ? second.eligibleZones[0]?.availableSlotIds
+        : undefined,
+    ).not.toContain(P1_BACK_LEFT)
+
+    const sequence = answerSlot(secondStart, ZONE_P1_REAR, P1_FRONT_LEFT)
+
+    expect(slotOf(sequence.nextState, ZONE_P1_REAR, handA.id)).toBe(
+      P1_BACK_LEFT,
+    )
+    expect(slotOf(sequence.nextState, ZONE_P1_REAR, handB.id)).toBe(
+      P1_FRONT_LEFT,
     )
 
     expect(zonePieceIds(sequence.nextState, ZONE_P1_REAR)).toEqual([
@@ -834,6 +922,55 @@ function rested(pieceId: PieceId): GamePieceStatusState {
     orientation: 'rest',
     flags: [],
   }
+}
+
+function answerPieces(
+  result: ReturnType<typeof expectApplied>,
+  selectedPieceIds: readonly PieceId[],
+) {
+  const request = result.nextState.pendingRequests[0]
+
+  return expectApplied(
+    applyGameChoiceResponse(result.nextState, {
+      expectedRevision: result.nextState.revision,
+      response: {
+        requestId: request?.requestId as RequestId,
+        responderPlayerId: request?.responderPlayerId as PlayerId,
+        type: 'answer.pieces',
+        selectedPieceIds,
+      },
+    }),
+  )
+}
+
+function answerSlot(
+  result: ReturnType<typeof expectApplied>,
+  zoneId: ZoneId,
+  slotId: ZoneSlotId,
+) {
+  const request = result.nextState.pendingRequests[0]
+
+  return expectApplied(
+    applyGameChoiceResponse(result.nextState, {
+      expectedRevision: result.nextState.revision,
+      response: {
+        requestId: request?.requestId as RequestId,
+        responderPlayerId: request?.responderPlayerId as PlayerId,
+        type: 'answer.zone',
+        selectedLocations: [{ zoneId, slotId }],
+      },
+    }),
+  )
+}
+
+function slotOf(
+  state: GameState,
+  zoneId: ZoneId,
+  pieceId: PieceId,
+): ZoneSlotId | undefined {
+  return state.zones
+    .find((zone) => zone.zoneId === zoneId)
+    ?.occupants.find((occupant) => occupant.pieceId === pieceId)?.slotId
 }
 
 function expectApplied(result: TransitionResult) {

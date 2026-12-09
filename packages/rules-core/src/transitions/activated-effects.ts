@@ -533,6 +533,26 @@ function prepareActivatedEffect(
     }
   }
 
+  // [ACT] abilities are used on your own turn, in the main phase unless the
+  // effect names other phases (e.g. battle-phase abilities).
+  const allowedPhases = effectDefinition.activationPhases ?? ['main']
+
+  if (
+    effectDefinition.activationTiming !== 'any' &&
+    (currentState.turn.turnPlayerId !== actor.playerId ||
+      !allowedPhases.includes(currentState.turn.phase))
+  ) {
+    return {
+      ok: false,
+      result: createInvalidTransitionResult(
+        transitionId,
+        currentState,
+        'invalid_action',
+        `Effect ${effectDefinition.id} can only be activated on your own turn during the ${allowedPhases.join(' / ')} phase.`,
+      ),
+    }
+  }
+
   return {
     ok: true,
     value: {

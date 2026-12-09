@@ -947,9 +947,8 @@ function assertBattleCombatStateInvariant(
     `Battle ${battleId} total defense power must equal defense plus shield.`,
   )
   assertRulesInvariant(
-    combat.result === 'hit'
-      ? combat.attackPower >= combat.totalDefensePower
-      : combat.attackPower < combat.totalDefensePower,
+    // A strong enough attack can still miss ("cannot be hit"); a weak one never hits.
+    combat.result === 'miss' || combat.attackPower >= combat.totalDefensePower,
     `Battle ${battleId} combat result must match attack and defense totals.`,
   )
   assertRulesInvariant(

@@ -379,11 +379,13 @@ export function ProjectedMatchRoomView({
             {boardModel.selectedActions.length === 0 ? null : (
               <section
                 aria-label="Selected card actions"
-                className="flex flex-wrap items-center gap-2 rounded-xl border border-sky-200/30 bg-sky-400/10 p-3 text-sm text-sky-50"
+                // On narrow screens the board is one long column: keep the
+                // actions on screen so a far-away circle is one tap away.
+                className="flex flex-wrap items-center gap-2 rounded-xl border border-sky-200/30 bg-sky-950/90 p-3 text-sm text-sky-50 shadow-lg backdrop-blur max-lg:sticky max-lg:bottom-2 max-lg:z-30 lg:bg-sky-400/10 lg:shadow-none"
               >
                 <span className="mr-1 text-xs text-sky-100/80">
-                  Click a highlighted circle or card, drag the card there, or
-                  pick an action:
+                  Click a highlighted circle or card, drag the card there (or
+                  onto an action below), or pick an action:
                 </span>
                 {boardModel.selectedActions.map((legal) => (
                   <Button
@@ -393,6 +395,19 @@ export function ProjectedMatchRoomView({
                     variant="outline"
                     disabled={actionsDisabled || onSubmitAction === undefined}
                     onClick={() => submitLegalAction(legal.id)}
+                    onDragOver={(event) => {
+                      if (!actionsDisabled && onSubmitAction !== undefined) {
+                        event.preventDefault()
+                        event.dataTransfer.dropEffect = 'move'
+                      }
+                    }}
+                    onDrop={(event) => {
+                      if (!actionsDisabled && onSubmitAction !== undefined) {
+                        event.preventDefault()
+                        submitLegalAction(legal.id)
+                      }
+                    }}
+                    data-drop-action={legal.kind}
                   >
                     {legal.label}
                   </Button>

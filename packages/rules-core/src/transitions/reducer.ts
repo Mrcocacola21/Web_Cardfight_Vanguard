@@ -21,7 +21,15 @@ import {
   type GameChoiceResponse,
   type PendingGameChoiceRequest,
 } from '../requests'
-import { assertGameStateInvariant, type GameState } from '../state'
+import type { ConfirmBooleanRequest } from '../requests'
+import type { RequestId } from '../contracts'
+import {
+  assertGameStateInvariant,
+  type GameState,
+  type PendingReplacementState,
+  type ReplacementDecision,
+} from '../state'
+import { OptionalReplacementQuestion } from './optional-replacement'
 
 import {
   applyBeginMulliganTransition,
@@ -108,6 +116,207 @@ export function reduceGameState(
 ): TransitionResult {
   assertGameStateInvariant(input.currentState)
 
+  const pending = input.currentState.pendingReplacement
+
+  if (
+    pending !== undefined &&
+    input.kind === 'choice_response' &&
+    input.submission.response.requestId === pending.requestId
+  ) {
+    return answerOptionalReplacement(input, pending)
+  }
+
+  return runAskingForReplacements(input, {
+    baseState: input.currentState,
+    decisions: [],
+    pausedRevision: undefined,
+  })
+}
+
+/**
+ * Runs one input. If a card it moves has an optional replacement nobody
+ * answered yet, the whole run is thrown away (nothing half-applied is kept)
+ * and the card's owner is asked; the input is replayed after the answer.
+ */
+function runAskingForReplacements(
+  input: ReducerTransitionInput,
+  replay: {
+    readonly baseState: GameState
+    readonly decisions: readonly ReplacementDecision[]
+    /** Revision of the paused state when this is a replay. */
+    readonly pausedRevision: number | undefined
+  },
+): TransitionResult {
+  const runState: GameState =
+    replay.decisions.length === 0
+      ? replay.baseState
+      : { ...replay.baseState, replacementDecisions: replay.decisions }
+  let result: TransitionResult
+
+  try {
+    result = reduceOnce({ ...input, currentState: runState })
+  } catch (error) {
+    if (!(error instanceof OptionalReplacementQuestion)) {
+      throw error
+    }
+
+    return pauseForReplacement(input, replay, error)
+  }
+
+  if (result.status !== 'applied') {
+    return result
+  }
+
+  const {
+    replacementDecisions: _used,
+    pendingReplacement: _answered,
+    ...cleaned
+  } = result.nextState
+
+  if (replay.pausedRevision === undefined && _used === undefined) {
+    return result
+  }
+
+  // A replay must still move the revision past the paused state.
+  const nextState: GameState = {
+    ...cleaned,
+    revision: Math.max(cleaned.revision, (replay.pausedRevision ?? -1) + 1),
+  }
+
+  return { ...result, nextState, pendingRequests: nextState.pendingRequests }
+}
+
+function pauseForReplacement(
+  input: ReducerTransitionInput,
+  replay: {
+    readonly baseState: GameState
+    readonly decisions: readonly ReplacementDecision[]
+    readonly pausedRevision: number | undefined
+  },
+  question: OptionalReplacementQuestion,
+): TransitionResult {
+  const base = replay.baseState
+  const step = replay.decisions.length
+  const requestId =
+    `replacement:${base.revision}:${question.pieceId}:${question.ruleIndex}:${step}` as RequestId
+  const request: ConfirmBooleanRequest = {
+    requestId,
+    type: 'confirm.boolean',
+    responderPlayerId: question.ownerPlayerId,
+    purpose: 'effect',
+    visibility: 'public',
+    prompt:
+      question.prompt ??
+      "Use this card's replacement ability instead of the normal result?",
+    defaultAnswer: false,
+    context: { relatedPieceIds: [question.pieceId] },
+  }
+  const pending: PendingReplacementState = {
+    requestId,
+    input:
+      input.kind === 'action'
+        ? { kind: 'action', submission: input.submission }
+        : { kind: 'choice_response', submission: input.submission },
+    pieceId: question.pieceId,
+    ruleIndex: question.ruleIndex,
+    baseRevision: base.revision,
+    baseStatus: base.status,
+    decisions: replay.decisions,
+  }
+  const nextState: GameState = {
+    ...base,
+    status: 'awaiting_choice',
+    revision: Math.max(base.revision, replay.pausedRevision ?? -1) + 1,
+    pendingRequests: [request, ...base.pendingRequests],
+    pendingReplacement: pending,
+  }
+  const transitionId =
+    input.kind === 'action'
+      ? createActionTransitionId(
+          input.submission.action.actionId,
+          base.revision,
+        )
+      : createChoiceResponseTransitionId(
+          input.submission.response.requestId,
+          base.revision,
+        )
+
+  return createTransitionResult(transitionId, nextState, [], {
+    inputKind: input.kind,
+  })
+}
+
+function answerOptionalReplacement(
+  input: ChoiceResponseTransitionInput & RuntimeTransitionOptions,
+  pending: PendingReplacementState,
+): TransitionResult {
+  const { currentState, submission } = input
+  const response = submission.response
+  const transitionId = createChoiceResponseTransitionId(
+    response.requestId,
+    currentState.revision,
+  )
+  const request = currentState.pendingRequests[0]
+
+  if (
+    submission.expectedRevision !== undefined &&
+    submission.expectedRevision !== currentState.revision
+  ) {
+    return createInvalidTransitionResult(
+      transitionId,
+      currentState,
+      'revision_mismatch',
+      `Choice response submission revision ${submission.expectedRevision} does not match game state revision ${currentState.revision}.`,
+      { inputKind: 'choice_response' },
+    )
+  }
+
+  if (
+    request?.requestId !== pending.requestId ||
+    response.type !== 'answer.boolean' ||
+    response.responderPlayerId !== request.responderPlayerId
+  ) {
+    return createInvalidTransitionResult(
+      transitionId,
+      currentState,
+      'request_response_mismatch',
+      'Answer yes or no to use the replacement ability.',
+      { inputKind: 'choice_response' },
+    )
+  }
+
+  const {
+    pendingReplacement: _pending,
+    replacementDecisions: _decisions,
+    ...rest
+  } = currentState
+  const baseState: GameState = {
+    ...rest,
+    revision: pending.baseRevision,
+    status: pending.baseStatus,
+    pendingRequests: currentState.pendingRequests.slice(1),
+  }
+  const stored = pending.input
+  const replayInput: ReducerTransitionInput =
+    stored.kind === 'action'
+      ? { ...input, kind: 'action', submission: stored.submission }
+      : { ...input, kind: 'choice_response', submission: stored.submission }
+
+  return runAskingForReplacements(replayInput, {
+    baseState,
+    decisions: [
+      ...pending.decisions,
+      {
+        pieceId: pending.pieceId,
+        ruleIndex: pending.ruleIndex,
+        accepted: response.accepted,
+      },
+    ],
+    pausedRevision: currentState.revision,
+  })
+}
+
+function reduceOnce(input: ReducerTransitionInput): TransitionResult {
   const result =
     input.kind === 'action'
       ? reduceActionTransition(input)

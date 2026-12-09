@@ -14,7 +14,11 @@ import type {
 } from '../contracts'
 import type { GameEvent } from '../events'
 import type { GameChoiceRequest } from '../requests'
-import type { TransitionTimingWindow } from '../transitions/transition'
+import type {
+  GameChoiceResponseSubmission,
+  TransitionTimingWindow,
+} from '../transitions/transition'
+import type { GameActionSubmission } from '../actions'
 import type { AttackTarget } from '../references'
 import type { EngineCardStatsSnapshot } from '../cards/card-stats-contract'
 
@@ -129,12 +133,54 @@ export interface ZoneState {
  * `replaces`, it goes to its owner's `toZoneKind` instead. Applied by zone
  * transfers, so it works for every rules path that retires the card.
  */
+/**
+ * `retire` / `bounce` / `bind` match the transfer reason; `put_into_drop`
+ * matches any move into a drop zone (retire, guardian clean-up, costs...).
+ */
+export type ReplaceableTransferEvent =
+  | 'retire'
+  | 'bounce'
+  | 'bind'
+  | 'put_into_drop'
+
 export interface PieceReplacementRule {
-  readonly replaces: 'retire'
+  readonly replaces: ReplaceableTransferEvent
   readonly toZoneKind: ZoneKind
   readonly toPosition?: 'top'
   /** Only while the card is in one of these zones (e.g. rear-guard circle). */
   readonly whileInZoneKinds?: readonly ZoneKind[]
+  /** "You may ... instead": the card's owner is asked each time. */
+  readonly optional?: boolean
+  /** Shown to the owner when an optional replacement asks. */
+  readonly prompt?: string
+}
+
+/** The owner's answer to one optional replacement of one card. */
+export interface ReplacementDecision {
+  readonly pieceId: PieceId
+  readonly ruleIndex: number
+  readonly accepted: boolean
+}
+
+/**
+ * An action stopped before it changed anything because a card it moves has
+ * an optional replacement. Once the owner answers `requestId`, the action is
+ * replayed from the saved revision with every decision so far.
+ * JSON-serializable.
+ */
+export interface PendingReplacementState {
+  readonly requestId: RequestId
+  readonly input:
+    | { readonly kind: 'action'; readonly submission: GameActionSubmission }
+    | {
+        readonly kind: 'choice_response'
+        readonly submission: GameChoiceResponseSubmission
+      }
+  readonly pieceId: PieceId
+  readonly ruleIndex: number
+  readonly baseRevision: number
+  readonly baseStatus: GameStatus
+  readonly decisions: readonly ReplacementDecision[]
 }
 
 export interface GamePieceState {
@@ -157,6 +203,11 @@ export interface GamePieceStatusState {
   /** From CONT abilities; recomputed after every transition, never cleared by turn end. */
   readonly continuousPowerModifier?: number
   readonly continuousCriticalModifier?: number
+  /**
+   * From CONT abilities, recomputed like the modifiers above:
+   * `restrict:<restriction>` and `keyword:<keyword>` entries.
+   */
+  readonly continuousFlags?: readonly string[]
 }
 
 export interface RevealedCheckCardState {
@@ -285,6 +336,8 @@ export interface ScriptContinuationState {
   readonly vars: Readonly<Record<string, readonly PieceId[]>>
   readonly frame?: Readonly<Record<string, number>>
   readonly triggerEventSequence?: number
+  /** Choice-aware typed handlers: the answer the pending request fills in. */
+  readonly pendingKey?: string
 }
 
 /**
@@ -315,6 +368,10 @@ export interface GameState {
   readonly effectContinuations?: readonly EffectContinuationState[]
   /** Triggered AUTO abilities waiting for the current choice to finish. */
   readonly pendingTriggers?: readonly PendingTriggerState[]
+  /** An action waiting for an optional replacement answer. */
+  readonly pendingReplacement?: PendingReplacementState
+  /** Only while an action is replayed: answers to optional replacements. */
+  readonly replacementDecisions?: readonly ReplacementDecision[]
   /**
    * Ordered FIFO queue of pending choice requests.
    *

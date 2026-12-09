@@ -14,6 +14,7 @@ import {
   MATCH_REALTIME_TRANSPORT_BASELINE,
   createRealtimeParticipantSnapshot,
   createRealtimeProjectedStatePushes,
+  resolveRealtimeMatchRoomTimeout,
   submitRealtimeClientCommand,
   type RealtimeClientCommand,
   type RealtimeClientCommandId,
@@ -106,6 +107,16 @@ export type ServerRouteRealtimeSnapshotResponse =
       readonly message: string
     }
 
+export interface ServerRouteTimeoutRunRequest {
+  readonly roomId: MatchRoomId
+  readonly checkedAt?: string
+}
+
+export type ServerRouteTimeoutRunResponse =
+  | { readonly status: 'resolved'; readonly roomRevision: number }
+  | { readonly status: 'not_due' }
+  | { readonly status: 'failed'; readonly message: string }
+
 export interface ServerRouteRealtimeTransport {
   submitCommand(
     request: ServerRouteRealtimeCommandRequest,
@@ -114,6 +125,16 @@ export interface ServerRouteRealtimeTransport {
   loadParticipantSnapshot(
     request: ServerRouteRealtimeSnapshotRequest,
   ): Promise<ServerRouteRealtimeSnapshotResponse>
+
+  /**
+   * Server-owned timeout runner: if the room's request or turn deadline has
+   * passed by the server clock, persists the timeout outcome (the player who
+   * ran out of time loses). Routes call it before reading or writing a room,
+   * so any participant's next request settles an expired clock.
+   */
+  resolveDueTimeout(
+    request: ServerRouteTimeoutRunRequest,
+  ): Promise<ServerRouteTimeoutRunResponse>
 }
 
 export function createServerRouteRealtimeTransport(input: {
@@ -249,6 +270,45 @@ export function createServerRouteRealtimeTransport(input: {
           }
         }
       }
+    },
+
+    async resolveDueTimeout(request) {
+      const checkedAt = request.checkedAt ?? now()
+      const loaded = await input.sessions.loadRoomSession(request.roomId)
+
+      if (!loaded.ok) {
+        return { status: 'failed', message: loaded.error.message }
+      }
+
+      const timeout = resolveRealtimeMatchRoomTimeout({
+        document: loaded.data.document,
+        checkedAt,
+        ...adapterOption,
+      })
+
+      if (timeout.status === 'not_due') {
+        return { status: 'not_due' }
+      }
+
+      if (timeout.status === 'invalid') {
+        // A closed room has no clock left to run.
+        return timeout.code === 'room_closed'
+          ? { status: 'not_due' }
+          : { status: 'failed', message: timeout.message }
+      }
+
+      const persisted = await input.sessions.persistAcceptedRoomTransition({
+        currentDocument: loaded.data.document,
+        result: timeout.timeoutResult,
+        recordedAt: checkedAt,
+      })
+
+      return persisted.ok
+        ? {
+            status: 'resolved',
+            roomRevision: persisted.data.document.room.revision,
+          }
+        : { status: 'failed', message: persisted.error.message }
     },
 
     async loadParticipantSnapshot(request) {

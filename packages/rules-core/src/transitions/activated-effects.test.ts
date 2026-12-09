@@ -93,6 +93,56 @@ describe('activated effect source zones', () => {
   })
 })
 
+describe('activated effect timing', () => {
+  const effect = defineActivatedEffect('main-only', [
+    {
+      kind: 'search',
+      from: { player: 'source_controller', kind: 'deck' },
+      to: { player: 'source_controller', kind: 'hand' },
+      selection: 'request',
+      minSelections: 1,
+      maxSelections: 1,
+    },
+  ])
+
+  it('refuses an [ACT] outside the main phase unless the effect names the phase', () => {
+    const base = makeActivatedState({ sourceEffectDefinitionIds: [effect.id] })
+    const state = {
+      ...base,
+      turn: { ...base.turn, phase: 'pregame' as GameState['turn']['phase'] },
+    }
+    const result = applyGameAction(
+      state,
+      { expectedRevision: state.revision, action: activateAction(effect.id) },
+      { activatedEffects: runtimeEnvironment(effect) },
+    )
+
+    expect(result.status).toBe('invalid')
+    expect(result.status === 'invalid' ? result.message : '').toMatch(
+      /own turn during the main phase/,
+    )
+  })
+
+  it("refuses an [ACT] on the opponent's turn", () => {
+    const base = makeActivatedState({ sourceEffectDefinitionIds: [effect.id] })
+    const state = {
+      ...base,
+      turn: {
+        ...base.turn,
+        turnPlayerId: PLAYER_2,
+        priorityPlayerId: PLAYER_2,
+      },
+    }
+    const result = applyGameAction(
+      state,
+      { expectedRevision: state.revision, action: activateAction(effect.id) },
+      { activatedEffects: runtimeEnvironment(effect) },
+    )
+
+    expect(result.status).toBe('invalid')
+  })
+})
+
 describe('activated Standard effect runtime foundation', () => {
   it('activates a bound manual effect, pauses on choose.pieces, and resumes the same effect flow', () => {
     const searchEffect = defineActivatedEffect('runtime-search', [

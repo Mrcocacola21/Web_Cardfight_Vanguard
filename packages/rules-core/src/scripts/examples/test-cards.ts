@@ -193,6 +193,22 @@ export const TEST_CARD_SCRIPTS = [
   },
   {
     format: 'vg-card-script/1',
+    cardId: 'test-hesitant-ward',
+    name: 'Hesitant Ward',
+    abilities: [
+      {
+        id: 'maybe-soul',
+        type: 'REPLACE',
+        optional: true,
+        zones: ['rear_guard_circle'],
+        replaces: 'retire',
+        instead: 'soul',
+        text: '[CONT](RC): If this unit would be retired, you may put it into your soul instead.',
+      },
+    ],
+  },
+  {
+    format: 'vg-card-script/1',
     cardId: 'test-phoenix-ward',
     name: 'Phoenix Ward',
     abilities: [
@@ -224,6 +240,153 @@ export const TEST_CARD_SCRIPTS = [
             amount: 2000,
           },
         ],
+      },
+    ],
+  },
+  {
+    format: 'vg-card-script/1',
+    cardId: 'test-omen-reader',
+    name: 'Omen Reader',
+    abilities: [
+      {
+        id: 'drive-omen',
+        type: 'AUTO',
+        on: 'drive_check',
+        text: '[AUTO]: When this card is revealed by your drive check, your vanguard gets [Power]+5000 until end of turn.',
+        effect: [{ do: 'power', target: 'my_vanguard', amount: 5000 }],
+      },
+    ],
+  },
+  {
+    format: 'vg-card-script/1',
+    cardId: 'test-dusk-warden',
+    name: 'Dusk Warden',
+    abilities: [
+      {
+        id: 'dusk-draw',
+        type: 'AUTO',
+        on: 'end_of_turn',
+        zones: ['rear_guard_circle'],
+        text: '[AUTO](RC): At the end of your turn, draw a card.',
+        effect: [{ do: 'draw', count: 1 }],
+      },
+    ],
+  },
+  {
+    format: 'vg-card-script/1',
+    cardId: 'test-soul-keeper',
+    name: 'Soul Keeper',
+    abilities: [
+      {
+        id: 'keep',
+        type: 'REPLACE',
+        zones: ['rear_guard_circle'],
+        replaces: 'retire',
+        instead: 'soul',
+        text: '[CONT](RC): If this unit would be retired, put it into your soul instead.',
+      },
+      {
+        id: 'soul-draw',
+        type: 'AUTO',
+        on: 'put_into_soul',
+        text: '[AUTO]: When this card is put into your soul, draw a card.',
+        effect: [{ do: 'draw', count: 1 }],
+      },
+    ],
+  },
+  {
+    format: 'vg-card-script/1',
+    cardId: 'test-tidal-sorter',
+    name: 'Tidal Sorter',
+    abilities: [
+      {
+        id: 'sort',
+        type: 'ACT',
+        zones: ['vanguard_circle'],
+        text: '[ACT](VC): Look at the top two cards of your deck and put them on the bottom of your deck in any order.',
+        effect: [
+          { do: 'look_top', count: 2, as: 'top' },
+          { do: 'move', target: '$top', to: 'deck_bottom', order: 'choose' },
+        ],
+      },
+    ],
+  },
+  {
+    format: 'vg-card-script/1',
+    cardId: 'test-greedy-scholar',
+    name: 'Greedy Scholar',
+    abilities: [
+      {
+        id: 'greed',
+        type: 'ACT',
+        zones: ['vanguard_circle'],
+        text: '[ACT](VC): Draw five cards.',
+        effect: [{ do: 'draw', count: 5 }],
+      },
+    ],
+  },
+  {
+    format: 'vg-card-script/1',
+    cardId: 'test-mirror-guard',
+    name: 'Mirror Guard',
+    abilities: [
+      {
+        id: 'unhittable',
+        type: 'CONT',
+        zones: ['rear_guard_circle'],
+        text: '[CONT](RC): This unit cannot be hit.',
+        effect: [
+          { do: 'restrict', target: 'source', restriction: 'cannot_be_hit' },
+        ],
+      },
+    ],
+  },
+  {
+    format: 'vg-card-script/1',
+    cardId: 'test-stone-wall',
+    name: 'Stone Wall',
+    abilities: [
+      {
+        id: 'untouchable',
+        type: 'CONT',
+        zones: ['rear_guard_circle'],
+        text: '[CONT](RC): This unit cannot be attacked and cannot attack.',
+        effect: [
+          {
+            do: 'restrict',
+            target: 'source',
+            restriction: 'cannot_be_attacked',
+          },
+          { do: 'restrict', target: 'source', restriction: 'cannot_attack' },
+        ],
+      },
+    ],
+  },
+  {
+    format: 'vg-card-script/1',
+    cardId: 'test-veil-knight',
+    name: 'Veil Knight',
+    abilities: [
+      {
+        id: 'veil',
+        type: 'CONT',
+        zones: ['rear_guard_circle'],
+        text: '[CONT](RC): This unit has [Resist].',
+        effect: [{ do: 'grant', target: 'source', keyword: 'resist' }],
+      },
+    ],
+  },
+  {
+    format: 'vg-card-script/1',
+    cardId: 'test-ash-phoenix',
+    name: 'Ash Phoenix',
+    abilities: [
+      {
+        id: 'ash',
+        type: 'REPLACE',
+        replaces: 'put_into_drop',
+        instead: 'bind',
+        text: '[CONT]: If this card would be put into the drop, bind it instead.',
       },
     ],
   },

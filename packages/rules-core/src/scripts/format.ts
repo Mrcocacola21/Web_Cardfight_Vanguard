@@ -117,6 +117,13 @@ export interface MoveStep {
   readonly target: ScriptTargetRef
   /** Destination zone of the moved card's owner. */
   readonly to: ScriptMoveDestination
+  /**
+   * `choose`: when several cards move, their controller picks the order
+   * ("put them on the bottom of your deck in any order"). The first card
+   * picked ends up on top for `deck_top`, and goes under first (so it sits
+   * above the others) for `deck_bottom`.
+   */
+  readonly order?: 'choose'
 }
 
 export interface TargetOnlyStep<TKind extends string> {
@@ -133,6 +140,39 @@ export interface AmountStep<TKind extends string> {
 export interface CountStep<TKind extends string> {
   readonly do: TKind
   readonly count: number
+}
+
+/** What `restrict` can forbid. Mirrors the engine's piece restrictions. */
+export const SCRIPT_RESTRICTIONS = [
+  'cannot_attack',
+  'cannot_boost',
+  'cannot_intercept',
+  'cannot_be_attacked',
+  'cannot_be_hit',
+] as const
+
+export type ScriptRestriction = (typeof SCRIPT_RESTRICTIONS)[number]
+
+/** Keywords `grant` can give. `resist`: opponents' abilities cannot choose it. */
+export const SCRIPT_GRANTABLE_KEYWORDS = ['intercept', 'resist'] as const
+
+export type ScriptGrantableKeyword = (typeof SCRIPT_GRANTABLE_KEYWORDS)[number]
+
+/**
+ * Forbids the target units an action. In a CONT ability it holds while the
+ * ability applies; in AUTO / ACT it lasts until end of turn.
+ */
+export interface RestrictStep {
+  readonly do: 'restrict'
+  readonly target: ScriptTargetRef
+  readonly restriction: ScriptRestriction
+}
+
+/** Gives the target units a keyword (CONT: while it applies; else until end of turn). */
+export interface GrantStep {
+  readonly do: 'grant'
+  readonly target: ScriptTargetRef
+  readonly keyword: ScriptGrantableKeyword
 }
 
 export interface DrawStep {
@@ -195,6 +235,8 @@ export type ScriptStep =
   | TargetOnlyStep<'rest'>
   | AmountStep<'power'>
   | AmountStep<'critical'>
+  | RestrictStep
+  | GrantStep
   | DrawStep
   | CountStep<'counter_blast'>
   | CountStep<'counter_charge'>
@@ -220,6 +262,8 @@ export const SCRIPT_STEP_KINDS: readonly ScriptStepKind[] = [
   'rest',
   'power',
   'critical',
+  'restrict',
+  'grant',
   'draw',
   'counter_blast',
   'counter_charge',
@@ -239,14 +283,26 @@ export const SCRIPT_STEP_KINDS: readonly ScriptStepKind[] = [
 export const SCRIPT_CONTINUOUS_STEP_KINDS: readonly ScriptStepKind[] = [
   'power',
   'critical',
+  'restrict',
+  'grant',
 ]
 
+/**
+ * `drive_check` / `damage_check` - the card was revealed by the check.
+ * `put_into_soul` - the card was put into a soul (from anywhere).
+ * `end_of_turn` - at the end of a turn. Its `subject` says whose turn:
+ * `this` (default) your turn, `other` your opponent's, `any` every turn.
+ */
 export const SCRIPT_AUTO_TRIGGERS = [
   'ride',
   'call',
   'attack',
   'boost',
   'guard',
+  'drive_check',
+  'damage_check',
+  'put_into_soul',
+  'end_of_turn',
 ] as const
 
 export type ScriptAutoTrigger = (typeof SCRIPT_AUTO_TRIGGERS)[number]
@@ -271,7 +327,18 @@ export interface ScriptSubjectFilter {
   readonly filter?: ScriptCardFilter
 }
 
-export const SCRIPT_REPLACEABLE_EVENTS = ['retire'] as const
+/**
+ * `retire` / `bounce` (returned to hand) / `bind` - by an effect or rule of
+ * that name; `put_into_drop` - put into the drop for any reason.
+ * Replacements always apply unless the ability is `optional`, in which case
+ * the card's owner is asked each time ("you may ... instead").
+ */
+export const SCRIPT_REPLACEABLE_EVENTS = [
+  'retire',
+  'bounce',
+  'bind',
+  'put_into_drop',
+] as const
 
 export type ScriptReplaceableEvent = (typeof SCRIPT_REPLACEABLE_EVENTS)[number]
 
@@ -298,7 +365,10 @@ export interface ScriptAbility {
   /** Zones the source card must be in, e.g. `["rear_guard_circle"]` for (RC). */
   readonly zones?: readonly ScriptZone[]
   readonly oncePerTurn?: boolean
-  /** AUTO only: the controller is asked whether to use the ability. */
+  /**
+   * AUTO: the controller is asked whether to use the ability. REPLACE: "you
+   * may ... instead" - the card's owner is asked each time it would apply.
+   */
   readonly optional?: boolean
   readonly condition?: ScriptCondition
   readonly cost?: readonly ScriptStep[]

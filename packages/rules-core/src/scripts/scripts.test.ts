@@ -505,6 +505,75 @@ describe('rear-guard hits', () => {
     expect(zoneOf(result, FOE_REAR)).toBe(zone(P2, 'soul'))
   })
 
+  it('asks the owner before an optional replacement, and keeps the board until then', () => {
+    const state = battleState({
+      damage: DAMAGE.slice(0, 2),
+      foeRearCard: 'test-hesitant-ward',
+    })
+    const asked = attackWithoutGuard(state, FOE_REAR)
+    const request = asked.pendingRequests[0]
+
+    expect(request).toMatchObject({
+      type: 'confirm.boolean',
+      responderPlayerId: P2,
+    })
+    expect(request?.prompt).toContain('you may put it into your soul')
+    // Nothing of the retire happened yet.
+    expect(zoneOf(asked, FOE_REAR)).toBe(zone(P2, 'rear_guard_circle'))
+    // Other answers are refused while the question is open.
+    expect(
+      respond(asked, { type: 'answer.pass', reason: 'pass' }).status,
+    ).not.toBe('applied')
+
+    // Rooms save the paused state between requests.
+    const restored = JSON.parse(JSON.stringify(asked)) as GameState
+    const accepted = runMandatoryFlow(
+      answer(restored, { type: 'answer.boolean', accepted: true }),
+    )
+
+    expect(accepted.revision).toBeGreaterThan(asked.revision)
+    expect(accepted.pendingReplacement).toBeUndefined()
+    expect(accepted.replacementDecisions).toBeUndefined()
+    expect(accepted.battle).toBeUndefined()
+    expect(zoneOf(accepted, FOE_REAR)).toBe(zone(P2, 'soul'))
+
+    const declined = runMandatoryFlow(
+      answer(asked, { type: 'answer.boolean', accepted: false }),
+    )
+
+    expect(declined.battle).toBeUndefined()
+    expect(zoneOf(declined, FOE_REAR)).toBe(zone(P2, 'drop'))
+  })
+
+  it('asks about an optional replacement in the middle of a script, then finishes it', () => {
+    const attacked = act(
+      battleState({ foeRearCard: 'test-hesitant-ward' }),
+      declareAttack(),
+    )
+    const request = attacked.pendingRequests[0] as Extract<
+      GameChoiceRequest,
+      { type: 'choose.option' }
+    >
+    const chosenMode = answer(attacked, {
+      type: 'answer.option',
+      selectedOptionIds: [
+        request.options.find((option) => option.key === 'retire')!.optionId,
+      ],
+    })
+    const asked = answer(chosenMode, {
+      type: 'answer.pieces',
+      selectedPieceIds: [FOE_REAR],
+    })
+
+    expect(asked.pendingRequests[0]?.type).toBe('confirm.boolean')
+    expect(zoneOf(asked, FOE_REAR)).toBe(zone(P2, 'rear_guard_circle'))
+
+    const retired = answer(asked, { type: 'answer.boolean', accepted: true })
+
+    expect(zoneOf(retired, FOE_REAR)).toBe(zone(P2, 'soul'))
+    expect(retired.pendingRequests).toEqual([])
+  })
+
   it('counts CONT power in combat: a boosted defender survives', () => {
     // Iron Bastion: +5000 during its opponent's turn, 15000 vs 10000.
     const result = attackWithoutGuard(
@@ -568,6 +637,32 @@ describe('drive check count', () => {
 })
 
 describe('validation of the extended format', () => {
+  it('allows "optional" on REPLACE but not on ACT', () => {
+    const result = validateCardScript({
+      format: 'vg-card-script/1',
+      cardId: 'optional-check',
+      abilities: [
+        {
+          id: 'maybe',
+          type: 'REPLACE',
+          optional: true,
+          replaces: 'bind',
+          instead: 'hand',
+        },
+        {
+          id: 'act',
+          type: 'ACT',
+          optional: true,
+          effect: [{ do: 'draw', count: 1 }],
+        },
+      ],
+    })
+
+    expect(result.ok ? [] : result.issues.map((issue) => issue.path)).toEqual([
+      'abilities[1].optional',
+    ])
+  })
+
   it('rejects misuse of CONT, REPLACE, among and subject filters', () => {
     const result = validateCardScript({
       format: 'vg-card-script/1',
@@ -600,6 +695,164 @@ describe('validation of the extended format', () => {
       'abilities[2].subjectFilter',
       'abilities[2].effect[0]',
     ])
+  })
+})
+
+describe('more AUTO timings', () => {
+  it('fires when the card itself is revealed by a drive check', () => {
+    const result = attackWithoutGuard(
+      battleState({
+        damage: DAMAGE.slice(0, 2),
+        deckCards: ['test-omen-reader'],
+      }),
+      FOE_VANGUARD,
+    )
+
+    expect(zoneOf(result, DECK[0]!)).toBe(zone(P1, 'hand'))
+    expect(powerModifier(result, SOVEREIGN)).toBe(5000)
+  })
+
+  it("fires at the end of its controller's turn only", () => {
+    const WARDEN = piece('p1-warden')
+    const state = baseState({
+      phase: 'end',
+      rearGuards: [[WARDEN, 'test-dusk-warden', 'right']],
+    })
+    const ended = act(state, {
+      actionId: nextActionId(),
+      type: 'turn.end_turn',
+      actor: { kind: 'player', playerId: P1 },
+    })
+
+    expect(ended.turn.turnPlayerId).toBe(P2)
+    expect(zoneOf(ended, DECK[0]!)).toBe(zone(P1, 'hand'))
+
+    const opponentsTurn = act(
+      {
+        ...state,
+        turn: { ...state.turn, turnPlayerId: P2, priorityPlayerId: P2 },
+      },
+      {
+        actionId: nextActionId(),
+        type: 'turn.end_turn',
+        actor: { kind: 'player', playerId: P2 },
+      },
+    )
+
+    expect(zoneOf(opponentsTurn, DECK[0]!)).toBe(zone(P1, 'deck'))
+  })
+
+  it('fires when the card is put into the soul, here by its own replacement', () => {
+    const result = attackWithoutGuard(
+      battleState({
+        damage: DAMAGE.slice(0, 2),
+        foeRearCard: 'test-soul-keeper',
+      }),
+      FOE_REAR,
+    )
+
+    expect(zoneOf(result, FOE_REAR)).toBe(zone(P2, 'soul'))
+    expect(zoneOf(result, FOE_DECK)).toBe(zone(P2, 'hand'))
+  })
+})
+
+describe('card order, deck-out, restrictions and more replacements', () => {
+  it('lets the player order cards put on the bottom of the deck', () => {
+    const activated = act(
+      baseState({ vanguardCard: 'test-tidal-sorter' }),
+      activate(SOVEREIGN, 'test-tidal-sorter'),
+    )
+
+    expect(activated.pendingRequests[0]).toMatchObject({
+      type: 'choose.pieces',
+      minSelections: 2,
+      maxSelections: 2,
+      eligiblePieceIds: [DECK[0], DECK[1]],
+    })
+
+    const done = answer(activated, {
+      type: 'answer.pieces',
+      selectedPieceIds: [DECK[1]!, DECK[0]!],
+    })
+
+    expect(zonePieceIds(done, zone(P1, 'deck'))).toEqual([
+      DECK[2],
+      DECK[1],
+      DECK[0],
+    ])
+  })
+
+  it('loses the game when a script draws more cards than the deck has', () => {
+    const result = act(
+      baseState({ vanguardCard: 'test-greedy-scholar' }),
+      activate(SOVEREIGN, 'test-greedy-scholar'),
+    )
+
+    expect(result.status).toBe('completed')
+    expect(
+      result.players.find((player) => player.playerId === P1)?.status,
+    ).toBe('defeated')
+  })
+
+  it('keeps a "cannot be hit" unit on the field', () => {
+    const result = attackWithoutGuard(
+      battleState({
+        damage: DAMAGE.slice(0, 2),
+        foeRearCard: 'test-mirror-guard',
+      }),
+      FOE_REAR,
+    )
+
+    expect(zoneOf(result, FOE_REAR)).toBe(zone(P2, 'rear_guard_circle'))
+  })
+
+  it('refuses attacks on a unit that cannot be attacked', () => {
+    // CONT state is recomputed after every transition; start from that.
+    const result = respondAction(
+      runtime.applyContinuousEffects(
+        battleState({ foeRearCard: 'test-stone-wall' }),
+      ),
+      declareAttack(FOE_REAR),
+    )
+
+    expect(result.status).toBe('invalid')
+  })
+
+  it("hides a [Resist] unit from the opponent's choices", () => {
+    const attacked = act(
+      battleState({ foeRearCard: 'test-veil-knight' }),
+      declareAttack(),
+    )
+    const request = attacked.pendingRequests[0] as Extract<
+      GameChoiceRequest,
+      { type: 'choose.option' }
+    >
+    const chosenMode = answer(attacked, {
+      type: 'answer.option',
+      selectedOptionIds: [
+        request.options.find((option) => option.key === 'retire')!.optionId,
+      ],
+    })
+
+    // Nothing left to choose: the retire mode resolves without a request.
+    expect(
+      chosenMode.pendingRequests.some(
+        (pending) => pending.type === 'choose.pieces',
+      ),
+    ).toBe(false)
+    expect(zoneOf(chosenMode, FOE_REAR)).toBe(zone(P2, 'rear_guard_circle'))
+  })
+
+  it('replaces "put into the drop" for any reason', () => {
+    const result = attackWithoutGuard(
+      battleState({
+        damage: DAMAGE.slice(0, 2),
+        foeRearCard: 'test-ash-phoenix',
+      }),
+      FOE_REAR,
+    )
+
+    expect(zoneOf(result, FOE_REAR)).toBe(zone(P2, 'bind'))
   })
 })
 
@@ -815,6 +1068,9 @@ function baseState(
     readonly foeRearCard?: string
     readonly vanguardKeywords?: readonly string[]
     readonly vanguardFlags?: readonly string[]
+    /** Card ids for the P1 deck pieces, top first. */
+    readonly deckCards?: readonly string[]
+    readonly phase?: string
   } = {},
 ): GameState {
   const damage = options.damage ?? DAMAGE
@@ -848,7 +1104,7 @@ function baseState(
     ]),
     ...DECK.map((id, index): [PieceId, string, PlayerId, number] => [
       id,
-      `filler-grade-${index}`,
+      options.deckCards?.[index] ?? `filler-grade-${index}`,
       P1,
       index,
     ]),
@@ -878,7 +1134,7 @@ function baseState(
       turnNumber: 3,
       turnPlayerId: P1,
       priorityPlayerId: P1,
-      phase: 'main' as GameState['turn']['phase'],
+      phase: (options.phase ?? 'main') as GameState['turn']['phase'],
     },
     players: [P1, P2].map((playerId, seat) => ({
       playerId,

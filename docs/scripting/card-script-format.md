@@ -99,56 +99,67 @@ using the id from `runtime.effectDefinitionIdsForCard(cardId)`.
 
 ### Ability types
 
-| Type      | What it does                                                                                                  |
-| --------- | ------------------------------------------------------------------------------------------------------------- |
-| `AUTO`    | Triggers on an event (`on`). Runs `cost` then `effect`.                                                       |
-| `ACT`     | The player starts it with `card.activate_effect` in their main phase, with no choice pending.                 |
-| `CONT`    | Always on while `zones` and `condition` hold. `power` / `critical` steps only. Recomputed after every action. |
-| `REPLACE` | "If this card would be retired, put it into X instead." Uses `replaces` + `instead`, optionally `zones`.      |
+| Type      | What it does                                                                                                |
+| --------- | ----------------------------------------------------------------------------------------------------------- |
+| `AUTO`    | Triggers on an event (`on`). Runs `cost` then `effect`.                                                     |
+| `ACT`     | The player starts it with `card.activate_effect` in their own main phase, with no choice pending.           |
+| `CONT`    | Always on while `zones` and `condition` hold. `power` / `critical` / `restrict` / `grant` only. Recomputed. |
+| `REPLACE` | "If this card would be retired/bound/…, put it into X instead." Uses `replaces` + `instead`, opt. `zones`.  |
 
 ### Fields
 
-| Field           | Applies to    | Meaning                                                                                   |
-| --------------- | ------------- | ----------------------------------------------------------------------------------------- |
-| `cardId`        | script        | Must equal `GamePieceState.cardDefinitionId` of the card.                                 |
-| `id`            | all           | Ability id, unique within the card, `^[a-z][a-z0-9-]*$`.                                  |
-| `on`            | AUTO          | `ride`, `call`, `attack`, `boost`, `guard`.                                               |
-| `subject`       | AUTO          | Whose event: `this` (default), `other` (another card), `any`.                             |
-| `subjectFilter` | AUTO          | With `other`/`any`: `player` (`self`/`opponent`), `zones`, `filter` on the event's card.  |
-| `zones`         | all           | Zones this card must be in, e.g. `["vanguard_circle"]` for (VC). CONT defaults to VC/RC.  |
-| `oncePerTurn`   | AUTO, ACT     | Usable once per turn per card. The flag clears at end of turn.                            |
-| `optional`      | AUTO          | Ask "use it?" first. Required when an AUTO has a cost.                                    |
-| `condition`     | AUTO/ACT/CONT | AUTO: does nothing if false. ACT: activation is refused. CONT: bonus is off while false.  |
-| `cost`          | AUTO, ACT     | Steps paid first. ACT costs are checked before activation; an unpayable ACT cannot start. |
-| `effect`        | AUTO/ACT/CONT | Steps run after the cost.                                                                 |
-| `replaces`      | REPLACE       | `retire`.                                                                                 |
-| `instead`       | REPLACE       | `hand`, `drop`, `soul`, `bind`, `deck_top`, `deck_bottom` (the card owner's zone).        |
-| `text`          | all           | Rules text. Shown to players as the prompt of the ability's choices.                      |
+| Field           | Applies to    | Meaning                                                                                            |
+| --------------- | ------------- | -------------------------------------------------------------------------------------------------- |
+| `cardId`        | script        | Must equal `GamePieceState.cardDefinitionId` of the card.                                          |
+| `id`            | all           | Ability id, unique within the card, `^[a-z][a-z0-9-]*$`.                                           |
+| `on`            | AUTO          | `ride` `call` `attack` `boost` `guard` `drive_check` `damage_check` `put_into_soul` `end_of_turn`. |
+| `subject`       | AUTO          | Whose event: `this` (default), `other` (another card), `any`.                                      |
+| `subjectFilter` | AUTO          | With `other`/`any`: `player` (`self`/`opponent`), `zones`, `filter` on the event's card.           |
+| `zones`         | all           | Zones this card must be in, e.g. `["vanguard_circle"]` for (VC). CONT defaults to VC/RC.           |
+| `oncePerTurn`   | AUTO, ACT     | Usable once per turn per card. The flag clears at end of turn.                                     |
+| `optional`      | AUTO, REPLACE | AUTO: ask "use it?" first; required with a cost. REPLACE: "you may … instead", asked each time.    |
+| `condition`     | AUTO/ACT/CONT | AUTO: does nothing if false. ACT: activation is refused. CONT: bonus is off while false.           |
+| `cost`          | AUTO, ACT     | Steps paid first. ACT costs are checked before activation; an unpayable ACT cannot start.          |
+| `effect`        | AUTO/ACT/CONT | Steps run after the cost.                                                                          |
+| `replaces`      | REPLACE       | `retire`, `bounce` (to hand), `bind`, `put_into_drop` (any reason).                                |
+| `instead`       | REPLACE       | `hand`, `drop`, `soul`, `bind`, `deck_top`, `deck_bottom` (the card owner's zone).                 |
+| `text`          | all           | Rules text. Shown to players as the prompt of the ability's choices.                               |
 
 ## 4. Steps
 
 "self" / "opponent" are always relative to the controller of the card.
 
-| Step                             | Fields                                                                                           | Player decision                                                             |
-| -------------------------------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| `choose`                         | `as`, `from` (zone or list) **or** `among` (`$var`), `filter`, `min`, `max`, `chooser`, `prompt` | `choose.pieces`. In effects, does as much as possible if fewer cards exist. |
-| `move`                           | `target`, `to`: `hand` `drop` `soul` `bind` `deck_top` `deck_bottom`                             | none. Goes to the **owner's** zone. Never moves a vanguard.                 |
-| `retire`                         | `target`                                                                                         | none. Rear-guards only. REPLACE abilities can redirect it.                  |
-| `call`                           | `target`                                                                                         | `choose.zone` with the open circles when more than one is open.             |
-| `stand` / `rest`                 | `target`                                                                                         | none. Units on circles only.                                                |
-| `power` / `critical`             | `target`, `amount`                                                                               | none. Until end of turn (CONT: while the condition holds).                  |
-| `draw`                           | `count`, `player`                                                                                | none.                                                                       |
-| `counter_blast`                  | `count`                                                                                          | which face-up damage, asked only when there is a real choice.               |
-| `counter_charge`                 | `count`                                                                                          | which face-down damage, same rule.                                          |
-| `soul_blast`                     | `count`                                                                                          | which soul cards, same rule.                                                |
-| `soul_charge`                    | `count`                                                                                          | none (top of deck).                                                         |
-| `energy_blast` / `energy_charge` | `count`                                                                                          | none. Energy caps at 10.                                                    |
-| `look_top`                       | `count`, `as`                                                                                    | none. Stores the top N deck cards as `$as` (seen only by the chooser).      |
-| `exclude`                        | `as`, `from` (`$var`), `minus` (`$var`)                                                          | none. "The rest": `from` without `minus`.                                   |
-| `shuffle`                        | `player`                                                                                         | none. Uses the runtime random source; emits `zone.shuffled`.                |
-| `if`                             | `cond`, `then`, `else`                                                                           | none.                                                                       |
-| `may`                            | `then`, `prompt`                                                                                 | `confirm.boolean`.                                                          |
-| `choose_one`                     | `options: [{ key, label, steps }]` (2+), `prompt`                                                | `choose.option`; the client shows `label` (falls back to `key`).            |
+| Step                             | Fields                                                                                                          | Player decision                                                             |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `choose`                         | `as`, `from` (zone or list) **or** `among` (`$var`), `filter`, `min`, `max`, `chooser`, `prompt`                | `choose.pieces`. In effects, does as much as possible if fewer cards exist. |
+| `move`                           | `target`, `to`: `hand` `drop` `soul` `bind` `deck_top` `deck_bottom`, `order`                                   | none, or `choose.pieces` for the order with `order: "choose"`. Never VC.    |
+| `retire`                         | `target`                                                                                                        | none. Rear-guards only. REPLACE abilities can redirect it.                  |
+| `call`                           | `target`                                                                                                        | `choose.zone` with the open circles when more than one is open.             |
+| `stand` / `rest`                 | `target`                                                                                                        | none. Units on circles only.                                                |
+| `power` / `critical`             | `target`, `amount`                                                                                              | none. Until end of turn (CONT: while the condition holds).                  |
+| `draw`                           | `count`, `player`                                                                                               | none. Too few cards in deck: that player loses (deck-out).                  |
+| `restrict`                       | `target`, `restriction`: `cannot_attack` `cannot_boost` `cannot_intercept` `cannot_be_attacked` `cannot_be_hit` | none. Until end of turn (CONT: while the condition holds).                  |
+| `grant`                          | `target`, `keyword`: `intercept` `resist`                                                                       | none. Same duration. `resist`: opponent's abilities cannot choose it.       |
+| `counter_blast`                  | `count`                                                                                                         | which face-up damage, asked only when there is a real choice.               |
+| `counter_charge`                 | `count`                                                                                                         | which face-down damage, same rule.                                          |
+| `soul_blast`                     | `count`                                                                                                         | which soul cards, same rule.                                                |
+| `soul_charge`                    | `count`                                                                                                         | none (top of deck).                                                         |
+| `energy_blast` / `energy_charge` | `count`                                                                                                         | none. Energy caps at 10.                                                    |
+| `look_top`                       | `count`, `as`                                                                                                   | none. Stores the top N deck cards as `$as` (seen only by the chooser).      |
+| `exclude`                        | `as`, `from` (`$var`), `minus` (`$var`)                                                                         | none. "The rest": `from` without `minus`.                                   |
+| `shuffle`                        | `player`                                                                                                        | none. Uses the runtime random source; emits `zone.shuffled`.                |
+| `if`                             | `cond`, `then`, `else`                                                                                          | none.                                                                       |
+| `may`                            | `then`, `prompt`                                                                                                | `confirm.boolean`.                                                          |
+| `choose_one`                     | `options: [{ key, label, steps }]` (2+), `prompt`                                                               | `choose.option`; the client shows `label` (falls back to `key`).            |
+
+`end_of_turn` uses `subject` for whose turn it is: `this` (default) your
+turn, `other` your opponent's, `any` every turn. `drive_check` /
+`damage_check` trigger for the revealed card; `put_into_soul` for the card put
+into a soul from anywhere. By default an AUTO ability only watches from (VC)
+and (RC); set `zones` for abilities that trigger elsewhere (e.g. `soul`).
+
+An `ACT` ability's card definition may set `activationPhases` (default: main
+phase of your own turn) or `activationTiming: "any"` (either player's turn).
 
 **Targets:** `source`, `my_vanguard`, `opponent_vanguard`, `$name` for pieces
 stored by an earlier step, `$trigger` (AUTO: the card(s) the event is about),
@@ -230,10 +241,31 @@ Search the deck, then shuffle:
   (`GamePieceState.replacements`) and applied inside zone transfers, so every
   rules path that retires the card respects them. The moved card's reason
   becomes `replaced:retire`.
+- **Optional REPLACE** (`"optional": true`, "you may … instead"). A zone
+  transfer cannot stop halfway, so when an action would move a card with an
+  unanswered optional replacement, the reducer throws the whole run away and
+  asks the card's owner a `confirm.boolean` (prompt: the ability `text`).
+  The stopped command is kept on `GameState.pendingReplacement`. After the
+  answer the command is replayed from the saved revision with the decision
+  (`replacementDecisions`); a further optional replacement in the same
+  command asks again. Nothing is half-applied, every rules path (battle
+  close, scripts, code handlers) gets the question, and the paused state
+  survives a room save/reload. While the question is open, other answers are
+  refused. "No" falls back to the next matching rule, else the normal move.
 - Calling a card from a script emits `card.called`, so the called card's own
   "when placed" AUTO abilities trigger. The engine call transition also emits
   a `card.call` timing window; before this, "when placed on (RC)" abilities
   never triggered from a normal call.
+
+- REPLACE now also covers `bounce`, `bind` and `put_into_drop`. A transfer
+  already redirected (`replaced:*`) is not replaced again, and a rule whose
+  `instead` zone is the destination does nothing.
+- `restrict` / `grant` set piece flags until end of turn; from CONT they live
+  in `continuousFlags` and are recomputed like CONT power. The engine checks
+  them in attack/boost/intercept legality and in combat (`cannot_be_hit` turns
+  the result into a miss).
+- Moving cards within the same deck (`deck_top`/`deck_bottom` from that deck)
+  reorders the deck; before this it was a no-op.
 
 ### Battle flow on the server
 
@@ -247,6 +279,18 @@ Search the deck, then shuffle:
   when the battle closes (`battle.completed` reason `rear_guard_retired`,
   `retiredPieceIds`). The retire goes through zone transfers, so REPLACE
   abilities apply, and CONT power counts in the combat comparison.
+
+### Timeouts and push updates
+
+- Every realtime route request (GET snapshot and POST command) first runs
+  `resolveDueTimeout`: if the room's active request or turn deadline passed
+  (120 s per request, 600 s per turn), the server records `match.timeout`
+  and **the player who timed out loses**.
+- After an accepted command or a resolved timeout the server broadcasts
+  `room-updated` (with the room revision) on the Supabase Realtime channel
+  `match-room-updates:<roomId>`. Clients refetch their projected snapshot on
+  a newer revision; polling stays as a slower fallback (8 s while push is
+  connected). The broadcast carries no game data.
 
 ### Player actions in multiplayer rooms
 
@@ -262,6 +306,14 @@ and public board cards. On a real six-deck board this takes ~20 ms per viewer.
 
 ## 6. Choices and safety
 
+- Built-in (code) handlers of the Standard QA slice ask the player too: which
+  damage to counter blast, which rear-guards to retire, stand, bind or bounce,
+  which card to call back and to which circle. They use
+  `createChoiceAwareHandler` (`effects/handler-choices.ts`): the handler
+  re-runs from the start with the answers so far and pauses with a
+  `choose.pieces` (`pick`) or `choose.zone` (`pickSlot`) request at the
+  first unanswered pick. A pick with only one legal outcome is not asked.
+
 - Answers are checked twice: by the reducer (request type, eligible ids) and by
   the script (count, legality). An invalid answer leaves the request pending;
   the state does not change.
@@ -272,16 +324,10 @@ and public board cards. On a real six-deck board this takes ~20 ms per viewer.
 
 ## 7. Not supported yet
 
-- Optional ("you may") replacement effects, and replacements for events other
-  than retire.
-- CONT effects other than power/critical (e.g. "cannot be hit by…", keyword
-  grants), and CONT applied mid-transition (it is recomputed after each one).
-- AUTO triggers beyond ride/call/attack/boost/guard: drive/damage check, end
-  of turn, "when put into soul / retired / hit".
-- Choosing card order (e.g. "put them on the bottom in any order").
-- Drawing from an empty deck draws what remains; the script does not cause a
-  deck-out loss.
+- CONT applied mid-transition (it is recomputed after each one), and CONT
+  effects other than power, critical, restrictions and the `intercept` /
+  `resist` keywords.
+- AUTO on "when retired / hit / bound", and timing points other than those
+  listed in `on`.
 - A paused script resumes by program counter. A match must keep the same
   script version from start to finish; scripts should be versioned per match.
-- Player actions are offered as a list of buttons (Board / Battle / Turn
-  Flow groups), not yet as drag-and-drop or clicks on the playmat circles.

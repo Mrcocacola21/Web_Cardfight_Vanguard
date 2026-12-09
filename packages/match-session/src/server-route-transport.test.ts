@@ -771,6 +771,64 @@ describe('@web-vg/match-session server route realtime transport', () => {
     })
   })
 
+  it('persists an expired deadline through the server-owned timeout runner', async () => {
+    const document = makeSessionDocument()
+    const request = makeConfirmRequest()
+    const { sessions, transport } = makeTransport({
+      document,
+      engineAdapters: [
+        makeAcceptedAdapter(
+          {
+            ...document.room.engineState,
+            status: 'awaiting_choice',
+            revision: document.room.engineState.revision + 1,
+            pendingRequests: [request],
+          },
+          [],
+        ),
+      ],
+    })
+
+    const pendingResponse = await transport.submitCommand({
+      command: makeReadyCommand({
+        participantId: PARTICIPANT_1,
+        playerId: PLAYER_1,
+        expectedRoomRevision: document.room.revision,
+        expectedEngineRevision: document.room.engineState.revision,
+      }),
+      receivedAt: '2026-05-21T10:04:00.000Z',
+    })
+
+    expect(pendingResponse.status).toBe('accepted')
+
+    const early = await transport.resolveDueTimeout({
+      roomId: ROOM_ID,
+      checkedAt: '2026-05-21T10:05:00.000Z',
+    })
+
+    expect(early).toEqual({ status: 'not_due' })
+
+    const due = await transport.resolveDueTimeout({
+      roomId: ROOM_ID,
+      checkedAt: '2026-05-21T10:06:01.000Z',
+    })
+
+    expect(due.status).toBe('resolved')
+
+    const persisted = await sessions.loadRoomSession(ROOM_ID)
+
+    if (!persisted.ok || due.status !== 'resolved') {
+      throw new Error('Expected a persisted timeout outcome.')
+    }
+
+    // The fake adapter answers every command with the same state; what the
+    // runner owns is persisting the timeout as a new room revision.
+    expect(persisted.data.document.room.revision).toBe(due.roomRevision)
+    expect(due.roomRevision).toBeGreaterThan(
+      pendingResponse.status === 'accepted' ? pendingResponse.roomRevision : 0,
+    )
+  })
+
   it('returns room-not-found as a structured route transport failure', async () => {
     const { transport } = makeTransport({
       document: makeSessionDocument(),

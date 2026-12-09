@@ -340,16 +340,42 @@ function collectTriggerSourcesFromEventsAndTimingWindows(
   readonly event: GameEvent
   readonly timingWindow: TransitionTimingWindow
 }[] {
-  return events.flatMap((event) =>
-    timingWindows
-      .filter(
-        (timingWindow) => timingWindow.relatedEventSequence === event.sequence,
-      )
-      .map((timingWindow) => ({
-        event,
-        timingWindow,
-      })),
-  )
+  return events.flatMap((event) => {
+    const related = timingWindows.filter(
+      (timingWindow) => timingWindow.relatedEventSequence === event.sequence,
+    )
+    const implicitPoint = IMPLICIT_TIMING_POINTS[event.type]
+
+    // Card moves and turn ends are not always given their own timing window
+    // by the transition that caused them; card scripts still react to them.
+    const windows =
+      implicitPoint !== undefined &&
+      !related.some((timingWindow) => timingWindow.point === implicitPoint)
+        ? [
+            ...related,
+            {
+              sequence: IMPLICIT_WINDOW_SEQUENCE_OFFSET + event.sequence,
+              window: 'after' as const,
+              point: implicitPoint,
+              relatedEventSequence: event.sequence,
+            },
+          ]
+        : related
+
+    return windows.map((timingWindow) => ({
+      event,
+      timingWindow,
+    }))
+  })
+}
+
+const IMPLICIT_WINDOW_SEQUENCE_OFFSET = 1_000_000
+
+const IMPLICIT_TIMING_POINTS: Partial<
+  Record<GameEvent['type'], TransitionTimingWindow['point']>
+> = {
+  'piece.moved': 'zone.transfer',
+  'turn.ended': 'turn.end',
 }
 
 function collectDirectEffectCandidates(

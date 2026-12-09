@@ -1,6 +1,6 @@
 import type { Brand, CardType, FormatId, Grade, Keyword } from '@web-vg/shared'
 
-import type { EffectDefinitionId } from '../contracts'
+import type { EffectDefinitionId, PieceId } from '../contracts'
 import { assertRulesInvariant } from '../errors'
 import type { EventType, GameEvent } from '../events'
 import type { ZoneKind } from '../state'
@@ -118,6 +118,8 @@ export type EffectMoveDestinationPlayerSelector = EffectPlayerSelector | 'owner'
 export interface CounterBlastOperation {
   readonly kind: 'counter_blast'
   readonly count: number
+  /** The player's choice; without it the first legal cards are used. */
+  readonly chosenPieceIds?: readonly PieceId[]
   readonly player: Extract<DeclarativeEffectSubject, 'source_controller'>
   readonly selection: ResourceEffectOperationSelection
   readonly role: Extract<ResourceEffectOperationRole, 'cost'>
@@ -127,6 +129,7 @@ export interface CounterBlastOperation {
 export interface CounterChargeOperation {
   readonly kind: 'counter_charge'
   readonly count: number
+  readonly chosenPieceIds?: readonly PieceId[]
   readonly player: Extract<DeclarativeEffectSubject, 'source_controller'>
   readonly selection: ResourceEffectOperationSelection
   readonly role: Extract<ResourceEffectOperationRole, 'effect'>
@@ -136,6 +139,7 @@ export interface CounterChargeOperation {
 export interface SoulBlastOperation {
   readonly kind: 'soul_blast'
   readonly count: number
+  readonly chosenPieceIds?: readonly PieceId[]
   readonly player: Extract<DeclarativeEffectSubject, 'source_controller'>
   readonly selection: ResourceEffectOperationSelection
   readonly role: Extract<ResourceEffectOperationRole, 'cost'>
@@ -311,6 +315,17 @@ export interface EffectDefinition {
    * order used from hand or drop. Omitted: no zone restriction.
    */
   readonly activationZones?: readonly ZoneKind[]
+  /**
+   * Activated effects only: turn phases in which the controller may activate
+   * it on their own turn. Omitted: the main phase only.
+   */
+  readonly activationPhases?: readonly string[]
+  /**
+   * Activated effects only: 'any' lets the effect be used outside its
+   * controller's own turn and in any phase (e.g. releasing a card from the
+   * opponent's prison). Omitted: own turn, activationPhases apply.
+   */
+  readonly activationTiming?: 'own-turn' | 'any'
 }
 
 export type TypedEffectDefinition = EffectDefinition & {
@@ -423,6 +438,14 @@ export function defineEffectDefinition(
       : {
           activationZones: freezeArray(definition.activationZones),
         }),
+    ...(definition.activationPhases === undefined
+      ? {}
+      : {
+          activationPhases: freezeArray(definition.activationPhases),
+        }),
+    ...(definition.activationTiming === undefined
+      ? {}
+      : { activationTiming: definition.activationTiming }),
   }
 
   return Object.freeze(normalized)

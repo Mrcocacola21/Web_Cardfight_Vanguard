@@ -22,6 +22,7 @@ export type EffectTimingPoint =
   | 'battle.combat'
   | 'battle.damage_check'
   | 'battle.completion'
+  | 'turn.end'
 
 export type InvalidTransitionCode =
   | 'revision_mismatch'

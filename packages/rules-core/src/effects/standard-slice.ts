@@ -8,7 +8,10 @@ import type {
   ZoneSlotId,
 } from '../contracts'
 import type { EffectResolvedEvent, GameEvent } from '../events'
-import { resolveResourceEffectDefinition } from '../resources'
+import {
+  isFaceUpDamageCard,
+  resolveResourceEffectDefinition,
+} from '../resources'
 import { DRIVE_MINUS_TWO_FLAG as DRIVE_MINUS_TWO_FLAG_KEY } from './drive-modifiers'
 import type {
   GamePieceState,
@@ -44,6 +47,11 @@ import {
   type EffectHandlerKey,
   type ResourceEffectOperation,
 } from './effect'
+import {
+  createChoiceAwareHandler,
+  type ChoiceAwareResolver,
+  type HandlerChoices,
+} from './handler-choices'
 import type {
   EffectHandler,
   EffectHandlerInput,
@@ -139,11 +147,37 @@ const ACTIVATION_ZONES: Readonly<Record<string, readonly string[]>> = {
   [KAIRI_REPLAY_EFFECT_IDENTITY.id]: ON_VANGUARD,
 }
 
+/** Phases for [ACT] abilities that are not main-phase only. */
+const ACTIVATION_PHASES: Readonly<Record<string, readonly string[]>> = {
+  [REGUREGNUS_BATTLE_REPLACE_EFFECT_IDENTITY.id]: ['battle'],
+  [YOUTHBERK_REVOLDRESS_EFFECT_IDENTITY.id]: ['battle'],
+  [VYRGILLA_REWRITE_EFFECT_IDENTITY.id]: ['battle'],
+  [KAIRI_ATTACK_SEQUENCE_EFFECT_IDENTITY.id]: ['main', 'battle'],
+}
+
+/** Usable outside its controller's turn (releasing from the opponent's prison). */
+const ANY_TIMING_EFFECTS: ReadonlySet<string> = new Set([
+  PRISON_RELEASE_EFFECT_IDENTITY.id,
+])
+
 function activationZonesFor(
   identity: ReturnType<typeof createEffectIdentity>,
-): { readonly activationZones?: readonly ZoneKind[] } {
+): {
+  readonly activationZones?: readonly ZoneKind[]
+  readonly activationPhases?: readonly string[]
+  readonly activationTiming?: 'any'
+} {
   const zones = ACTIVATION_ZONES[identity.id]
-  return zones === undefined ? {} : { activationZones: zones }
+
+  return {
+    ...(zones === undefined ? {} : { activationZones: zones }),
+    ...(ACTIVATION_PHASES[identity.id] === undefined
+      ? {}
+      : { activationPhases: ACTIVATION_PHASES[identity.id] }),
+    ...(ANY_TIMING_EFFECTS.has(identity.id)
+      ? { activationTiming: 'any' as const }
+      : {}),
+  }
 }
 
 export const REGUREGNUS_BATTLE_REPLACE_HANDLER_KEY = createEffectHandlerKey(
@@ -357,11 +391,11 @@ export const STANDARD_SLICE_EFFECT_DEFINITIONS: readonly EffectDefinition[] = [
 ]
 
 export const STANDARD_SLICE_EFFECT_HANDLERS: readonly EffectHandler[] = [
-  standardSliceHandler(
+  choiceHandler(
     REGUREGNUS_BATTLE_REPLACE_HANDLER_KEY,
     resolveReguregnusBattleReplace,
   ),
-  standardSliceHandler(
+  choiceHandler(
     HEARTLURU_ATTACK_THRESHOLDS_HANDLER_KEY,
     resolveHeartluruAttackThresholds,
   ),
@@ -369,16 +403,13 @@ export const STANDARD_SLICE_EFFECT_HANDLERS: readonly EffectHandler[] = [
     YOUTHBERK_REVOLDRESS_HANDLER_KEY,
     resolveYouthberkRevoldress,
   ),
-  standardSliceHandler(PRISON_RELEASE_HANDLER_KEY, resolvePrisonRelease),
+  choiceHandler(PRISON_RELEASE_HANDLER_KEY, resolvePrisonRelease),
   standardSliceHandler(
     PRISON_SERAPH_ATTACK_HANDLER_KEY,
     resolvePrisonSeraphAttack,
   ),
-  standardSliceHandler(VYRGILLA_REWRITE_HANDLER_KEY, resolveVyrgillaRewrite),
-  standardSliceHandler(
-    KAIRI_ATTACK_SEQUENCE_HANDLER_KEY,
-    resolveKairiAttackSequence,
-  ),
+  choiceHandler(VYRGILLA_REWRITE_HANDLER_KEY, resolveVyrgillaRewrite),
+  choiceHandler(KAIRI_ATTACK_SEQUENCE_HANDLER_KEY, resolveKairiAttackSequence),
   standardSliceHandler(KAIRI_PLACED_POWER_HANDLER_KEY, resolveKairiPlacedPower),
 ]
 
@@ -407,8 +438,21 @@ function standardSliceHandler(
   }
 }
 
+/** Handlers that ask their controller which cards to use. */
+function choiceHandler(
+  key: EffectHandlerKey,
+  resolve: ChoiceAwareResolver,
+): EffectHandler {
+  return createChoiceAwareHandler(
+    key,
+    () => STANDARD_SLICE_EFFECT_DEFINITIONS,
+    resolve,
+  )
+}
+
 function resolveReguregnusBattleReplace(
   input: EffectHandlerInput,
+  choices: HandlerChoices,
 ): EffectHandlerResult {
   const source = resolveBoundSource(input)
 
@@ -422,16 +466,41 @@ function resolveReguregnusBattleReplace(
     return controller
   }
 
+  const playerId = controller.player.playerId
+  const blasted = choices.pick('counter-blast', {
+    responderPlayerId: playerId,
+    purpose: 'cost',
+    prompt: 'Counter Blast 1: choose a face-up damage card to turn face down.',
+    eligiblePieceIds: faceUpDamagePieceIds(
+      input.currentState,
+      controller.player,
+    ),
+    min: 1,
+    max: 1,
+  })
   const costResult = applyResourceOperations(input.currentState, input, [
-    counterBlast(1),
+    counterBlast(1, blasted),
   ])
 
   if (!costResult.ok) {
     return costResult
   }
 
-  const retired = moveFirstRearGuardsToDrop(costResult.state, input, {
-    playerId: controller.player.playerId,
+  const toRetire = choices.pick('retire', {
+    responderPlayerId: playerId,
+    purpose: 'cost',
+    prompt: 'Choose two of your rear-guards to retire.',
+    eligiblePieceIds: ownedZonePieceIds(
+      costResult.state,
+      controller.player,
+      'rear_guard_circle',
+    ),
+    min: 2,
+    max: 2,
+  })
+  const retired = moveRearGuardsToDrop(costResult.state, input, {
+    playerId,
+    pieceIds: toRetire,
     count: 2,
     reason: 'retire',
     startingSequence: resolveNextEventSequence(
@@ -444,12 +513,22 @@ function resolveReguregnusBattleReplace(
     return retired
   }
 
-  const replacement = findFirstPieceInOwnedZone(
-    retired.state,
-    controller.player,
-    'drop',
-    (piece) => piece.pieceId !== source.piece.pieceId,
-  )
+  const [replacementId] = choices.pick('replacement', {
+    responderPlayerId: playerId,
+    purpose: 'target',
+    prompt: 'Choose the card from your drop to ride as your new vanguard.',
+    eligiblePieceIds: ownedZonePieceIds(
+      retired.state,
+      controller.player,
+      'drop',
+    ).filter((pieceId) => pieceId !== source.piece.pieceId),
+    min: 1,
+    max: 1,
+  })
+  const replacement =
+    replacementId === undefined
+      ? undefined
+      : findPieceById(buildGameStateIndex(retired.state), replacementId)
 
   if (replacement === undefined) {
     return fail(
@@ -521,6 +600,7 @@ function resolveReguregnusBattleReplace(
 
 function resolveHeartluruAttackThresholds(
   input: EffectHandlerInput,
+  choices: HandlerChoices,
 ): EffectHandlerResult {
   const source = resolveBoundSource(input)
 
@@ -551,7 +631,27 @@ function resolveHeartluruAttackThresholds(
   })
 
   if (orderCount >= 3) {
-    workingState = standFirstRearGuard(workingState, controller.player.playerId)
+    const toStand = choices.pick('stand', {
+      responderPlayerId: controller.player.playerId,
+      purpose: 'target',
+      prompt: 'Choose one of your rested rear-guards to stand.',
+      eligiblePieceIds: ownedZonePieceIds(
+        workingState,
+        controller.player,
+        'rear_guard_circle',
+      ).filter(
+        (pieceId) =>
+          resolvePieceStatus(workingState, pieceId).orientation === 'rest',
+      ),
+      min: 1,
+      max: 1,
+    })
+
+    for (const pieceId of toStand) {
+      workingState = upsertPieceStatus(workingState, pieceId, {
+        orientation: 'stand',
+      })
+    }
   }
 
   return resolveWithEvent(workingState, input, source.piece.pieceId, [
@@ -616,7 +716,10 @@ function resolveYouthberkRevoldress(
   }
 }
 
-function resolvePrisonRelease(input: EffectHandlerInput): EffectHandlerResult {
+function resolvePrisonRelease(
+  input: EffectHandlerInput,
+  choices: HandlerChoices,
+): EffectHandlerResult {
   const source = resolveBoundSource(input)
 
   if (!source.ok) {
@@ -638,7 +741,15 @@ function resolvePrisonRelease(input: EffectHandlerInput): EffectHandlerResult {
   }
 
   const rearGuard = findOwnedZoneByKind(stateIndex, owner, 'rear_guard_circle')
-  const slotId = rearGuard === undefined ? undefined : firstOpenSlot(rearGuard)
+  const slotId =
+    rearGuard === undefined
+      ? undefined
+      : choices.pickSlot('release', {
+          responderPlayerId: owner.playerId,
+          prompt: 'Choose the rear-guard circle to call the released card to.',
+          zoneId: rearGuard.zoneId,
+          availableSlotIds: resolveOpenSlots(rearGuard),
+        })
 
   if (rearGuard === undefined || slotId === undefined) {
     return fail(
@@ -706,6 +817,7 @@ function resolvePrisonSeraphAttack(
 
 function resolveVyrgillaRewrite(
   input: EffectHandlerInput,
+  choices: HandlerChoices,
 ): EffectHandlerResult {
   const source = resolveBoundSource(input)
 
@@ -731,8 +843,9 @@ function resolveVyrgillaRewrite(
     return rideResult
   }
 
-  const opponentBind = bindFirstOpponentRearGuard(rideResult.state, input, {
+  const opponentBind = bindOpponentRearGuard(rideResult.state, input, {
     playerId: controller.player.playerId,
+    choices,
     startingSequence: resolveNextEventSequence(
       input.startingSequence,
       rideResult.events,
@@ -778,6 +891,7 @@ function resolveVyrgillaRewrite(
 
 function resolveKairiAttackSequence(
   input: EffectHandlerInput,
+  choices: HandlerChoices,
 ): EffectHandlerResult {
   const source = resolveBoundSource(input)
 
@@ -791,9 +905,23 @@ function resolveKairiAttackSequence(
     return controller
   }
 
-  const bounced = bounceFirstRearGuards(input.currentState, input, {
+  const ownRearGuards = ownedZonePieceIds(
+    input.currentState,
+    controller.player,
+    'rear_guard_circle',
+  )
+  const bounceCount = Math.min(2, ownRearGuards.length)
+  const toBounce = choices.pick('bounce', {
+    responderPlayerId: controller.player.playerId,
+    purpose: 'target',
+    prompt: 'Choose two of your rear-guards to return to your hand.',
+    eligiblePieceIds: ownRearGuards,
+    min: bounceCount,
+    max: bounceCount,
+  })
+  const bounced = bounceRearGuards(input.currentState, input, {
     playerId: controller.player.playerId,
-    count: 2,
+    pieceIds: toBounce,
     startingSequence: input.startingSequence,
   })
 
@@ -801,10 +929,27 @@ function resolveKairiAttackSequence(
     return bounced
   }
 
-  const replayed = callFirstCardsFromHand(bounced.state, input, {
+  const handCandidates = ownedZonePieceIds(
+    bounced.state,
+    controller.player,
+    'hand',
+  ).filter((pieceId) => pieceId !== source.piece.pieceId)
+  const replayCount = Math.min(
+    bounced.movedPieceIds.length,
+    handCandidates.length,
+  )
+  const toCall = choices.pick('replay', {
+    responderPlayerId: controller.player.playerId,
+    purpose: 'target',
+    prompt: `Choose ${replayCount} card(s) from your hand to call.`,
+    eligiblePieceIds: handCandidates,
+    min: replayCount,
+    max: replayCount,
+    visibility: 'responder-only',
+  })
+  const replayed = callCardsFromHand(bounced.state, input, choices, {
     playerId: controller.player.playerId,
-    count: bounced.movedPieceIds.length,
-    excludedPieceIds: [source.piece.pieceId],
+    pieceIds: toCall,
     startingSequence: resolveNextEventSequence(
       input.startingSequence,
       bounced.events,
@@ -966,7 +1111,10 @@ function energyBlast(count: number): ResourceEffectOperation {
   }
 }
 
-function counterBlast(count: number): ResourceEffectOperation {
+function counterBlast(
+  count: number,
+  chosenPieceIds?: readonly PieceId[],
+): ResourceEffectOperation {
   return {
     kind: 'counter_blast',
     count,
@@ -974,7 +1122,45 @@ function counterBlast(count: number): ResourceEffectOperation {
     selection: 'deterministic_first',
     role: 'cost',
     duration: 'immediate',
+    // A short pick (not enough damage) falls through to the usual cost error.
+    ...(chosenPieceIds !== undefined && chosenPieceIds.length === count
+      ? { chosenPieceIds }
+      : {}),
   }
+}
+
+function ownedZonePieceIds(
+  currentState: GameState,
+  player: PlayerState,
+  zoneKind: string,
+): readonly PieceId[] {
+  return (
+    findOwnedZoneByKind(
+      buildGameStateIndex(currentState),
+      player,
+      zoneKind,
+    )?.occupants.map((occupant) => occupant.pieceId) ?? []
+  )
+}
+
+function faceUpDamagePieceIds(
+  currentState: GameState,
+  player: PlayerState,
+): readonly PieceId[] {
+  return ownedZonePieceIds(currentState, player, 'damage').filter((pieceId) =>
+    isFaceUpDamageCard(currentState, pieceId),
+  )
+}
+
+function pickFromZone(
+  zone: ZoneState,
+  pieceIds: readonly PieceId[],
+): readonly PieceId[] | undefined {
+  const present = new Set(zone.occupants.map((occupant) => occupant.pieceId))
+  return pieceIds.every((pieceId) => present.has(pieceId)) &&
+    new Set(pieceIds).size === pieceIds.length
+    ? pieceIds
+    : undefined
 }
 
 type BoundSourceResult =
@@ -1189,11 +1375,12 @@ function replaceVanguard(
   }
 }
 
-function moveFirstRearGuardsToDrop(
+function moveRearGuardsToDrop(
   currentState: GameState,
   input: EffectHandlerInput,
   options: {
     readonly playerId: PlayerId
+    readonly pieceIds: readonly PieceId[]
     readonly count: number
     readonly reason: ZoneTransferReason
     readonly startingSequence: number
@@ -1215,11 +1402,9 @@ function moveFirstRearGuardsToDrop(
     )
   }
 
-  const pieceIds = rearGuard.occupants
-    .slice(0, options.count)
-    .map((occupant) => occupant.pieceId)
+  const pieceIds = pickFromZone(rearGuard, options.pieceIds) ?? []
 
-  if (pieceIds.length < options.count) {
+  if (pieceIds.length !== options.count) {
     return fail(
       'invalid_action',
       `Retire cost requires ${options.count} rear-guards.`,
@@ -1241,11 +1426,12 @@ function moveFirstRearGuardsToDrop(
   })
 }
 
-function bindFirstOpponentRearGuard(
+function bindOpponentRearGuard(
   currentState: GameState,
   input: EffectHandlerInput,
   options: {
     readonly playerId: PlayerId
+    readonly choices: HandlerChoices
     readonly startingSequence: number
   },
 ): EffectHandlerResult {
@@ -1264,7 +1450,19 @@ function bindFirstOpponentRearGuard(
   const opponentBind = opponent
     ? findOwnedZoneByKind(stateIndex, opponent, 'bind')
     : undefined
-  const targetPieceId = opponentRear?.occupants[0]?.pieceId
+  const [targetPieceId] =
+    opponentRear === undefined
+      ? []
+      : options.choices.pick('bind', {
+          responderPlayerId: options.playerId,
+          purpose: 'target',
+          prompt: "Choose one of your opponent's rear-guards to bind.",
+          eligiblePieceIds: opponentRear.occupants.map(
+            (occupant) => occupant.pieceId,
+          ),
+          min: 1,
+          max: 1,
+        })
 
   if (
     opponent === undefined ||
@@ -1292,12 +1490,12 @@ function bindFirstOpponentRearGuard(
   })
 }
 
-function bounceFirstRearGuards(
+function bounceRearGuards(
   currentState: GameState,
   input: EffectHandlerInput,
   options: {
     readonly playerId: PlayerId
-    readonly count: number
+    readonly pieceIds: readonly PieceId[]
     readonly startingSequence: number
   },
 ): MoveSelectionResult {
@@ -1317,9 +1515,11 @@ function bounceFirstRearGuards(
     )
   }
 
-  const pieceIds = rearGuard.occupants
-    .slice(0, options.count)
-    .map((occupant) => occupant.pieceId)
+  const pieceIds = pickFromZone(rearGuard, options.pieceIds)
+
+  if (pieceIds === undefined) {
+    return fail('invalid_action', `Chosen cards are not your rear-guards.`)
+  }
 
   if (pieceIds.length === 0) {
     return {
@@ -1353,13 +1553,13 @@ function bounceFirstRearGuards(
     : result
 }
 
-function callFirstCardsFromHand(
+function callCardsFromHand(
   currentState: GameState,
   input: EffectHandlerInput,
+  choices: HandlerChoices,
   options: {
     readonly playerId: PlayerId
-    readonly count: number
-    readonly excludedPieceIds?: readonly PieceId[]
+    readonly pieceIds: readonly PieceId[]
     readonly startingSequence: number
   },
 ): MoveSelectionResult {
@@ -1379,12 +1579,30 @@ function callFirstCardsFromHand(
     )
   }
 
-  const excluded = new Set(options.excludedPieceIds ?? [])
-  const pieceIds = hand.occupants
-    .map((occupant) => occupant.pieceId)
-    .filter((pieceId) => !excluded.has(pieceId))
-    .slice(0, options.count)
-  const openSlots = resolveOpenSlots(rearGuard).slice(0, pieceIds.length)
+  const pieceIds = pickFromZone(hand, options.pieceIds)
+
+  if (pieceIds === undefined) {
+    return fail('invalid_action', `Chosen cards are not in your hand.`)
+  }
+
+  // The controller picks a circle for each card in turn.
+  const openSlots: ZoneSlotId[] = []
+
+  for (const index of pieceIds.keys()) {
+    const free = resolveOpenSlots(rearGuard).filter(
+      (slotId) => !openSlots.includes(slotId),
+    )
+    const slotId = choices.pickSlot(`call:${index}`, {
+      responderPlayerId: options.playerId,
+      prompt: `Choose a rear-guard circle for called card ${index + 1} of ${pieceIds.length}.`,
+      zoneId: rearGuard.zoneId,
+      availableSlotIds: free,
+    })
+
+    if (slotId !== undefined) {
+      openSlots.push(slotId)
+    }
+  }
 
   if (openSlots.length < pieceIds.length) {
     return fail(
@@ -1531,41 +1749,6 @@ function movePieces(
   }
 }
 
-function findFirstPieceInOwnedZone(
-  currentState: GameState,
-  player: PlayerState,
-  zoneKind: string,
-  predicate: (piece: GamePieceState) => boolean,
-): GamePieceState | undefined {
-  const stateIndex = buildGameStateIndex(currentState)
-  const zone = findOwnedZoneByKind(stateIndex, player, zoneKind)
-
-  return zone?.occupants
-    .map((occupant) => findPieceById(stateIndex, occupant.pieceId))
-    .find(
-      (piece): piece is GamePieceState =>
-        piece !== undefined && predicate(piece),
-    )
-}
-
-function standFirstRearGuard(
-  currentState: GameState,
-  playerId: PlayerId,
-): GameState {
-  const stateIndex = buildGameStateIndex(currentState)
-  const player = findPlayerById(stateIndex, playerId)
-  const rearGuard = player
-    ? findOwnedZoneByKind(stateIndex, player, 'rear_guard_circle')
-    : undefined
-  const pieceId = rearGuard?.occupants[0]?.pieceId
-
-  return pieceId === undefined
-    ? currentState
-    : upsertPieceStatus(currentState, pieceId, {
-        orientation: 'stand',
-      })
-}
-
 function standAllRearGuards(
   currentState: GameState,
   playerId: PlayerId,
@@ -1654,10 +1837,6 @@ function resolvePieceStatus(
       flags: [],
     }
   )
-}
-
-function firstOpenSlot(zone: ZoneState): ZoneSlotId | undefined {
-  return resolveOpenSlots(zone)[0]
 }
 
 function resolveOpenSlots(zone: ZoneState): readonly ZoneSlotId[] {

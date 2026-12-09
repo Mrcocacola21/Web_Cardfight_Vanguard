@@ -2,6 +2,8 @@ import {
   CARD_SCRIPT_FORMAT,
   SCRIPT_AUTO_TRIGGERS,
   SCRIPT_CONTINUOUS_STEP_KINDS,
+  SCRIPT_GRANTABLE_KEYWORDS,
+  SCRIPT_RESTRICTIONS,
   SCRIPT_MOVE_DESTINATIONS,
   SCRIPT_REPLACEABLE_EVENTS,
   SCRIPT_STEP_KINDS,
@@ -148,10 +150,14 @@ function validateAbility(
     }
   }
 
-  if (ability.type !== 'AUTO' && ability.optional !== undefined) {
+  if (
+    ability.type !== 'AUTO' &&
+    ability.type !== 'REPLACE' &&
+    ability.optional !== undefined
+  ) {
     report(
       `${path}.optional`,
-      'Only AUTO abilities use "optional" (ACT is always optional).',
+      'Only AUTO and REPLACE abilities use "optional" (ACT is always optional).',
     )
   }
 
@@ -370,12 +376,36 @@ function validateStep(
           `to must be one of ${SCRIPT_MOVE_DESTINATIONS.join(', ')}.`,
         )
       }
+
+      if (step.order !== undefined && step.order !== 'choose') {
+        report(`${path}.order`, 'order must be "choose".')
+      }
       return
     case 'retire':
     case 'call':
     case 'stand':
     case 'rest':
       validateTarget(step.target, `${path}.target`, variables, report)
+      return
+    case 'restrict':
+      validateTarget(step.target, `${path}.target`, variables, report)
+
+      if (!includes(SCRIPT_RESTRICTIONS, step.restriction)) {
+        report(
+          `${path}.restriction`,
+          `restriction must be one of ${SCRIPT_RESTRICTIONS.join(', ')}.`,
+        )
+      }
+      return
+    case 'grant':
+      validateTarget(step.target, `${path}.target`, variables, report)
+
+      if (!includes(SCRIPT_GRANTABLE_KEYWORDS, step.keyword)) {
+        report(
+          `${path}.keyword`,
+          `keyword must be one of ${SCRIPT_GRANTABLE_KEYWORDS.join(', ')}.`,
+        )
+      }
       return
     case 'power':
     case 'critical':

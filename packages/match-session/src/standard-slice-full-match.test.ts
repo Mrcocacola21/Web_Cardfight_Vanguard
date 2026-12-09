@@ -265,7 +265,9 @@ describe('Standard vertical-slice full-match integration', () => {
         },
       }),
     )
-    state = replace.nextState
+    state = answerHandlerChoices(replace.nextState, [
+      pieceIdForCard(replace.nextState, PLAYER_1, reguregnus.cards.replacement),
+    ])
 
     expect(zoneCardIds(state, PLAYER_1, 'vanguard_circle')).toEqual([
       reguregnus.cards.replacement,
@@ -447,7 +449,9 @@ describe('Standard vertical-slice full-match integration', () => {
       }),
     )
 
-    state = release.nextState
+    // The released card's owner picks its circle.
+    expect(release.nextState.pendingRequests[0]?.type).toBe('choose.zone')
+    state = answerHandlerChoices(release.nextState, [])
 
     expect(zonePieceIds(state, PLAYER_2, 'rear_guard_circle')).toContain(
       capturedPieceId,
@@ -580,7 +584,7 @@ describe('Standard vertical-slice full-match integration', () => {
       }),
     )
 
-    state = sequence.nextState
+    state = answerHandlerChoices(sequence.nextState, [])
 
     const poweredRearGuards = zonePieceIds(
       state,
@@ -1053,6 +1057,50 @@ function completeBattle(state: GameState): GameState {
       },
     }),
   ).nextState
+}
+
+/** Answers typed-handler card choices, preferring the given pieces. */
+function answerHandlerChoices(
+  state: GameState,
+  preferred: readonly PieceId[],
+): GameState {
+  let current = state
+
+  for (;;) {
+    const request = current.pendingRequests[0]
+
+    if (request?.type === 'choose.zone') {
+      // Circles: take the first open one.
+      const zone = request.eligibleZones[0]!
+      current = expectApplied(
+        applyGameChoiceResponse(current, {
+          expectedRevision: current.revision,
+          response: {
+            requestId: request.requestId,
+            responderPlayerId: request.responderPlayerId,
+            type: 'answer.zone',
+            selectedLocations: [
+              { zoneId: zone.zoneId, slotId: zone.availableSlotIds![0]! },
+            ],
+          },
+        }),
+      ).nextState
+      continue
+    }
+
+    if (request?.type !== 'choose.pieces') {
+      return current
+    }
+
+    const ordered = [
+      ...request.eligiblePieceIds.filter((id) => preferred.includes(id)),
+      ...request.eligiblePieceIds.filter((id) => !preferred.includes(id)),
+    ]
+    current = answerPieces(
+      current,
+      ordered.slice(0, Math.max(request.minSelections, 1)),
+    )
+  }
 }
 
 function answerPieces(

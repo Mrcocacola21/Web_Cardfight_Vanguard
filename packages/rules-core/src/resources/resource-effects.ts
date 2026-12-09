@@ -191,6 +191,7 @@ function applyResourceOperation(
         playerResolution.player,
         operation.count,
         context,
+        operation.chosenPieceIds,
       )
     case 'counter_charge':
       return applyCounterChargeOperation(
@@ -198,6 +199,7 @@ function applyResourceOperation(
         playerResolution.player,
         operation.count,
         context,
+        operation.chosenPieceIds,
       )
     case 'energy_blast':
       return applyEnergyBlastOperation(
@@ -212,6 +214,7 @@ function applyResourceOperation(
         playerResolution.player,
         operation.count,
         context,
+        operation.chosenPieceIds,
       )
     case 'soul_charge':
       return applySoulChargeOperation(
@@ -228,6 +231,7 @@ function applyCounterBlastOperation(
   player: PlayerState,
   count: number,
   context: ResourceOperationContext,
+  chosenPieceIds?: readonly PieceId[],
 ): ResourceOperationResult {
   const stateIndex = buildGameStateIndex(currentState)
   const damageZone = findOwnedZoneByKind(stateIndex, player, 'damage')
@@ -252,7 +256,16 @@ function applyCounterBlastOperation(
     }
   }
 
-  const selectedPieceIds = faceUpPieceIds.slice(0, count)
+  const selectedPieceIds = pickChosen(faceUpPieceIds, count, chosenPieceIds)
+
+  if (selectedPieceIds === undefined) {
+    return {
+      ok: false,
+      code: 'invalid_action',
+      message: `Counter Blast ${count} must pay with ${count} of the player's face-up damage cards.`,
+    }
+  }
+
   let nextPieceStates = currentState.pieceStates
 
   for (const pieceId of selectedPieceIds) {
@@ -283,6 +296,7 @@ function applyCounterChargeOperation(
   player: PlayerState,
   count: number,
   context: ResourceOperationContext,
+  chosenPieceIds?: readonly PieceId[],
 ): ResourceOperationResult {
   const stateIndex = buildGameStateIndex(currentState)
   const damageZone = findOwnedZoneByKind(stateIndex, player, 'damage')
@@ -307,7 +321,16 @@ function applyCounterChargeOperation(
     }
   }
 
-  const selectedPieceIds = faceDownPieceIds.slice(0, count)
+  const selectedPieceIds = pickChosen(faceDownPieceIds, count, chosenPieceIds)
+
+  if (selectedPieceIds === undefined) {
+    return {
+      ok: false,
+      code: 'invalid_action',
+      message: `Counter Charge ${count} must turn ${count} of the player's face-down damage cards.`,
+    }
+  }
+
   let nextPieceStates = currentState.pieceStates
 
   for (const pieceId of selectedPieceIds) {
@@ -396,6 +419,7 @@ function applySoulBlastOperation(
   player: PlayerState,
   count: number,
   context: ResourceOperationContext,
+  chosenPieceIds?: readonly PieceId[],
 ): ResourceOperationResult {
   const stateIndex = buildGameStateIndex(currentState)
   const soulZone = findOwnedZoneByKind(stateIndex, player, 'soul')
@@ -417,9 +441,20 @@ function applySoulBlastOperation(
     }
   }
 
-  const selectedPieceIds = soulZone.occupants
-    .slice(0, count)
-    .map((occupant) => occupant.pieceId)
+  const selectedPieceIds = pickChosen(
+    soulZone.occupants.map((occupant) => occupant.pieceId),
+    count,
+    chosenPieceIds,
+  )
+
+  if (selectedPieceIds === undefined) {
+    return {
+      ok: false,
+      code: 'invalid_action',
+      message: `Soul Blast ${count} must pay with ${count} of the player's soul cards.`,
+    }
+  }
+
   const moveResult = movePiecesByIdBetweenZones(
     currentState,
     selectedPieceIds,
@@ -706,4 +741,26 @@ function createSystemOrigin(): Extract<
 
 function createEventId(transitionId: TransitionId, sequence: number): EventId {
   return `${transitionId}:event:${sequence}` as EventId
+}
+
+/**
+ * The player's chosen cards when given (exactly `count`, all eligible, no
+ * repeats), otherwise the first eligible ones. Undefined for a bad choice.
+ */
+function pickChosen(
+  eligible: readonly PieceId[],
+  count: number,
+  chosen: readonly PieceId[] | undefined,
+): readonly PieceId[] | undefined {
+  if (chosen === undefined) {
+    return eligible.slice(0, count)
+  }
+
+  const allowed = new Set(eligible)
+
+  return chosen.length === count &&
+    new Set(chosen).size === chosen.length &&
+    chosen.every((pieceId) => allowed.has(pieceId))
+    ? chosen
+    : undefined
 }

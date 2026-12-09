@@ -91,6 +91,60 @@ describe('PersistedProjectedMatchRoomClient', () => {
     )
   })
 
+  it('fetches a fresh snapshot when the server pushes a newer room revision', async () => {
+    const initialRoom = createLocalPrototypeMatchRoom('persisted-sync-push')
+    const accepted = acceptReadyCommand(
+      initialRoom,
+      LOCAL_MATCH_PLAYER_ONE_ID,
+      'ready-aichi',
+    )
+    let pushUpdate: ((roomRevision: number) => void) | undefined
+    let snapshotRoom: MatchRoomWithEngineState = initialRoom
+    const unsubscribe = vi.fn()
+
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(
+        jsonResponse(
+          createSnapshotResponse({
+            room: snapshotRoom,
+            participantId: LOCAL_MATCH_PARTICIPANT_ONE_ID,
+          }),
+        ),
+      ),
+    )
+
+    const view = render(
+      <PersistedProjectedMatchRoomClient
+        initialRoom={createClientRoom(
+          initialRoom,
+          LOCAL_MATCH_PARTICIPANT_ONE_ID,
+        )}
+        pollIntervalMs={60_000}
+        subscribeToRoomUpdates={(roomId, handlers) => {
+          expect(roomId).toBe(initialRoom.roomId)
+          pushUpdate = handlers.onUpdate
+          handlers.onConnectionChange(true)
+          return unsubscribe
+        }}
+      />,
+    )
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+
+    // An old revision is ignored; a newer one triggers a fetch.
+    pushUpdate?.(initialRoom.revision)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    snapshotRoom = accepted.room
+    pushUpdate?.(accepted.room.revision)
+
+    await waitFor(() => expectRoomRevisionVisible(accepted.room.revision))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    view.unmount()
+    expect(unsubscribe).toHaveBeenCalled()
+  })
+
   it('shows bounded optimistic pending state before authoritative accepted projection replaces it', async () => {
     const initialRoom = createLocalPrototypeMatchRoom(
       'persisted-optimistic-accepted',

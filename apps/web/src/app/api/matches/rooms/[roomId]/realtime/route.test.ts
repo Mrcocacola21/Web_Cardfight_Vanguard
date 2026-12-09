@@ -24,6 +24,8 @@ const mocks = vi.hoisted(() => ({
   loadRoomSession: vi.fn(),
   submitCommand: vi.fn(),
   loadParticipantSnapshot: vi.fn(),
+  resolveDueTimeout: vi.fn(),
+  broadcastMatchRoomUpdated: vi.fn(),
 }))
 
 vi.mock('@/lib/supabase/route-handler', () => ({
@@ -40,6 +42,10 @@ vi.mock('@web-vg/db', () => ({
 vi.mock('@web-vg/match-session', () => ({
   createPersistedMatchSessionAdapter: mocks.createPersistedMatchSessionAdapter,
   createServerRouteRealtimeTransport: mocks.createServerRouteRealtimeTransport,
+}))
+
+vi.mock('@/features/matches/realtime/room-update-broadcast', () => ({
+  broadcastMatchRoomUpdated: mocks.broadcastMatchRoomUpdated,
 }))
 
 vi.mock('@/features/matches/engine/match-engine', () => ({
@@ -79,7 +85,10 @@ describe('/api/matches/rooms/[roomId]/realtime', () => {
     transport = {
       submitCommand: mocks.submitCommand,
       loadParticipantSnapshot: mocks.loadParticipantSnapshot,
+      resolveDueTimeout: mocks.resolveDueTimeout,
     }
+    mocks.resolveDueTimeout.mockResolvedValue({ status: 'not_due' })
+    mocks.broadcastMatchRoomUpdated.mockResolvedValue(undefined)
 
     mocks.applyResponseCookies.mockImplementation(
       (response: Response) => response,
@@ -109,6 +118,50 @@ describe('/api/matches/rooms/[roomId]/realtime', () => {
     mocks.createPersistedMatchSessionAdapter.mockReturnValue(sessions)
     mocks.createServerRouteRealtimeTransport.mockReturnValue(transport)
     mocks.loadRoomSession.mockResolvedValue(createLoadedSession())
+  })
+
+  it('broadcasts the new revision after an accepted command', async () => {
+    mocks.submitCommand.mockResolvedValue(
+      createAcceptedCommandResponse('command-broadcast'),
+    )
+
+    await POST(
+      createPostRequest({
+        commandId: 'command-broadcast',
+        expectedRoomRevision: 7,
+        payload: createPlayerActionPayload(),
+      }),
+      createRouteContext(),
+    )
+
+    expect(mocks.resolveDueTimeout).toHaveBeenCalledWith({ roomId: ROOM_ID })
+    expect(mocks.broadcastMatchRoomUpdated).toHaveBeenCalledTimes(1)
+    expect(mocks.broadcastMatchRoomUpdated.mock.calls[0]?.[1]).toBe(ROOM_ID)
+  })
+
+  it('settles an expired deadline before loading a snapshot and announces it', async () => {
+    mocks.resolveDueTimeout.mockResolvedValue({
+      status: 'resolved',
+      roomRevision: 12,
+    })
+    mocks.loadParticipantSnapshot.mockResolvedValue(createSnapshotResponse())
+
+    await GET(
+      new NextRequest(
+        `http://127.0.0.1:3000/api/matches/rooms/${ROOM_ID}/realtime`,
+      ),
+      createRouteContext(),
+    )
+
+    expect(mocks.resolveDueTimeout).toHaveBeenCalledWith({ roomId: ROOM_ID })
+    expect(mocks.broadcastMatchRoomUpdated).toHaveBeenCalledWith(
+      serviceDbClient,
+      ROOM_ID,
+      12,
+    )
+    expect(mocks.resolveDueTimeout.mock.invocationCallOrder[0]!).toBeLessThan(
+      mocks.loadParticipantSnapshot.mock.invocationCallOrder[0]!,
+    )
   })
 
   it('submits an authenticated participant command through server route transport', async () => {

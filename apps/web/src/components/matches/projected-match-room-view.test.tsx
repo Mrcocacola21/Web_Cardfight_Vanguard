@@ -319,6 +319,13 @@ describe('ProjectedMatchRoomView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Call here' }))
 
     expect(submitted).toEqual([callCommand])
+
+    // On a narrow screen the circle may be far away: dropping the dragged
+    // card on the action in the (sticky) bar does the same.
+    fireEvent.click(sourceButton!)
+    fireEvent.drop(screen.getByRole('button', { name: 'Call test card' }))
+
+    expect(submitted).toEqual([callCommand, callCommand])
   })
 
   it('plays a card by dragging it onto an open circle', () => {

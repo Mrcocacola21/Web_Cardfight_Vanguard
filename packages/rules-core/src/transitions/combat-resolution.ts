@@ -22,6 +22,7 @@ import {
   findZoneById,
 } from '../state'
 
+import { hasPieceRestriction } from './piece-state-flags'
 import {
   advanceGameStateRevision,
   createInvalidTransitionResult,
@@ -258,7 +259,15 @@ export function resolveBattleCombatMath(
   const attackPower = attackerPower.total + boosterPower.total
   const defensePower = defenderPower.total
   const totalDefensePower = defensePower + shield.total
-  const result = attackPower >= totalDefensePower ? 'hit' : 'miss'
+  const targetPieceId =
+    battle.target.kind === 'piece'
+      ? battle.target.pieceId
+      : defenderPiece.piece.pieceId
+  const result =
+    attackPower >= totalDefensePower &&
+    !hasPieceRestriction(currentState, targetPieceId, 'cannot_be_hit')
+      ? 'hit'
+      : 'miss'
 
   return {
     ok: true,

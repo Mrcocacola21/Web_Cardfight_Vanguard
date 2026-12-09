@@ -128,6 +128,8 @@ export type {
   ServerRouteRealtimeTransport,
   ServerRouteRealtimeTransportIssueCode,
   ServerRouteRealtimeTransportShape,
+  ServerRouteTimeoutRunRequest,
+  ServerRouteTimeoutRunResponse,
 } from './server-route-transport'
 export {
   MATCH_ROOM_PREMIUM_ENGINE_ADAPTER_ID,

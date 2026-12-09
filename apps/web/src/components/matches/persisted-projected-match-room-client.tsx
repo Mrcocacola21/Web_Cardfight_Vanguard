@@ -24,6 +24,10 @@ import {
   type MatchClientActionView,
   type ProjectedMatchRoomClientState,
 } from '@/features/matches/play/projected-client-state'
+import {
+  subscribeToRoomUpdates as defaultSubscribeToRoomUpdates,
+  type SubscribeToRoomUpdates,
+} from '@/features/matches/realtime/subscribe-room-updates'
 
 import {
   ProjectedMatchRoomView,
@@ -34,9 +38,12 @@ import {
 } from './projected-match-room-view'
 
 const DEFAULT_POLL_INTERVAL_MS = 1_500
+/** With push connected, polling is only a safety net (and runs the clock). */
+const DEFAULT_PUSHED_POLL_INTERVAL_MS = 8_000
 type SnapshotRecoveryReason =
   | 'initial_load'
   | 'poll'
+  | 'push'
   | 'browser_resume'
   | 'network_online'
   | 'command_status_unknown'
@@ -51,14 +58,21 @@ interface OptimisticCommandMarker {
 
 interface PersistedProjectedMatchRoomClientProps {
   readonly initialRoom: ProjectedMatchRoomClientState
+  /** Polling interval while push updates are not connected. */
   readonly pollIntervalMs?: number
+  /** Polling interval while push updates are connected. */
+  readonly pushedPollIntervalMs?: number
+  readonly subscribeToRoomUpdates?: SubscribeToRoomUpdates
 }
 
 export function PersistedProjectedMatchRoomClient({
   initialRoom,
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+  pushedPollIntervalMs = DEFAULT_PUSHED_POLL_INTERVAL_MS,
+  subscribeToRoomUpdates = defaultSubscribeToRoomUpdates,
 }: PersistedProjectedMatchRoomClientProps) {
   const [room, setRoom] = useState(initialRoom)
+  const [pushConnected, setPushConnected] = useState(false)
   const [feedback, setFeedback] =
     useState<ProjectedMatchCommandFeedback | null>(null)
   const [syncStatus, setSyncStatus] = useState<ProjectedMatchRoomSyncStatus>({
@@ -144,7 +158,7 @@ export function PersistedProjectedMatchRoomClient({
       }
 
       snapshotInFlightRef.current = true
-      const isRecoveryReason = reason !== 'poll'
+      const isRecoveryReason = reason !== 'poll' && reason !== 'push'
 
       if (isRecoveryReason) {
         needsRecoveryRef.current = true
@@ -234,15 +248,49 @@ export function PersistedProjectedMatchRoomClient({
     [applyProjectedUpdate, realtimeUrl],
   )
 
+  // Push: the server announces each new room revision; fetch when behind.
+  useEffect(() => {
+    const unsubscribe = subscribeToRoomUpdates(initialRoom.roomId, {
+      onUpdate: (roomRevision) => {
+        if (roomRevision > authoritativeRoomRef.current.roomRevision) {
+          void recoverFromServer('push').then((applied) => {
+            // A push that raced an in-flight fetch is retried once.
+            if (
+              !applied &&
+              roomRevision > authoritativeRoomRef.current.roomRevision
+            ) {
+              window.setTimeout(() => void recoverFromServer('push'), 300)
+            }
+          })
+        }
+      },
+      onConnectionChange: setPushConnected,
+    })
+
+    return () => unsubscribe?.()
+  }, [initialRoom.roomId, recoverFromServer, subscribeToRoomUpdates])
+
+  const effectivePollIntervalMs = pushConnected
+    ? Math.max(pollIntervalMs, pushedPollIntervalMs)
+    : pollIntervalMs
+
   useEffect(() => {
     mountedRef.current = true
 
     void recoverFromServer('initial_load')
+  }, [recoverFromServer])
 
+  useEffect(() => {
     const intervalId = window.setInterval(
       () => void recoverFromServer('poll'),
-      pollIntervalMs,
+      effectivePollIntervalMs,
     )
+
+    return () => window.clearInterval(intervalId)
+  }, [effectivePollIntervalMs, recoverFromServer])
+
+  useEffect(() => {
+    mountedRef.current = true
 
     function recoverAfterBrowserResume() {
       void recoverFromServer('browser_resume')
@@ -264,12 +312,11 @@ export function PersistedProjectedMatchRoomClient({
 
     return () => {
       mountedRef.current = false
-      window.clearInterval(intervalId)
       window.removeEventListener('focus', recoverAfterBrowserResume)
       window.removeEventListener('online', recoverAfterNetworkOnline)
       document.removeEventListener('visibilitychange', recoverAfterVisibleTab)
     }
-  }, [pollIntervalMs, recoverFromServer])
+  }, [recoverFromServer])
 
   async function submitCommandPayload(input: {
     readonly actionId: string

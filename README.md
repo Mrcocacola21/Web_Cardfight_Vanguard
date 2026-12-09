@@ -12,12 +12,16 @@ match history / stats foundation. The gameplay stack now includes a bounded
 rules runtime, authoritative match-session boundary, hidden-information
 projection, session serialization/history, DB-backed persisted match-session
 storage, an authenticated server-route command baseline, and a persisted
-projection-backed match play route with bounded authenticated polling sync for
-match rooms plus bounded live friends-dashboard refresh. Pre-Phase 21 work adds
+projection-backed match play route with Supabase Realtime push notifications
+(polling as fallback) for match rooms plus bounded live friends-dashboard
+refresh. Pre-Phase 21 work adds
 a bounded six-deck Standard QA slice, local/dev catalog + deck bootstrap, a
 deck-backed invite/lobby path into persisted rooms, and a playmat-oriented
-projected match UI. Full realtime fanout, production reconnect/recovery, and
-exact competitive coverage for every Standard card remain in progress.
+projected match UI. A card script format (`vg-card-script/1`, see
+`docs/scripting/card-script-format.md`) lets the community script cards, in the
+EDOPro model: this repository ships the engine and format, not scripts for real
+cards. Production reconnect/recovery and exact competitive coverage for every
+Standard card remain in progress.
 
 ## Prerequisites
 
@@ -201,6 +205,11 @@ Current practical coverage is strongest around:
 - deck validation core, format-aware baseline rules, and integration tests
 - gameplay engine actions/transitions/effects/format adapters
 - match room/session lifecycle and local playable match UI flow
+- a bot-vs-bot full match through the room API to six damage
+  (`packages/match-session/src/autoplay-full-match.test.ts`), including
+  ride, call, boost, guard, triggers and a request timeout
+- card script runtime: AUTO/ACT/CONT/REPLACE abilities, choices, card order,
+  restrictions/keywords, replacements and deck-out
 - bounded Pre-Phase 21 Standard slice fixtures, effects, activated-effect
   transitions, deck bootstrap, and full-match integration checkpoints
 - deck-to-match and invite/lobby use cases for persisted projected rooms
@@ -387,6 +396,18 @@ Available now:
     and client-submitted system actions
   - projected state push contracts for participant-specific realtime updates
   - session-owned clock/deadline state and authoritative timeout resolution
+  - server-run timeouts: every realtime route request settles an expired
+    request/turn deadline first; the player who timed out loses
+  - Supabase Realtime `room-updated` broadcasts after accepted commands, with
+    polling kept as a slower fallback
+- card script runtime and Standard slice handlers:
+  - `vg-card-script/1` AUTO (ride/call/attack/boost/guard, drive/damage
+    check, put into soul, end of turn), ACT (phase-gated), CONT
+    (power/critical, restrictions, intercept/resist) and REPLACE
+    (retire/bounce/bind/put into drop, including optional "you may … instead"
+    replacements that ask the card's owner)
+  - player choices instead of "first card" / "first circle" picks in the
+    built-in slice handlers, card order choice, and script deck-out loss
 - Phase 20 realtime foundation:
   - DB-backed `PersistedMatchSessionStorage` for canonical room snapshots,
     accepted room events, lifecycle metadata, and pending-choice mirrors
@@ -422,8 +443,6 @@ Not implemented yet:
   graph/product workflows
 - realtime user search, profile/privacy editor state, and presence
 - public/shared match history workflows and richer match-detail editing flows
-- production websocket / Supabase Realtime fanout, presence, and subscription
-  transport
 - reconnect/recovery UI and protocol on top of persisted session truth
 - optimistic client reconciliation against authoritative match-session state
 - duplicate command idempotency, distributed room locking, and production

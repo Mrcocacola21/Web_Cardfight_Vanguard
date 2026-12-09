@@ -16,6 +16,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 
 import { getCurrentAuthState } from '@/features/auth/server/auth-session'
 import { matchEngineAdapters } from '@/features/matches/engine/match-engine'
+import { broadcastMatchRoomUpdated } from '@/features/matches/realtime/room-update-broadcast'
 import { getSupabaseServiceRoleEnv } from '@/lib/supabase/config'
 import { createSupabaseRouteHandlerClient } from '@/lib/supabase/route-handler'
 
@@ -32,6 +33,8 @@ interface ResolvedRealtimeRouteContext {
   readonly participantId: MatchRoomParticipantId
   readonly transport: ServerRouteRealtimeTransport
   readonly applyResponseCookies: (response: NextResponse) => NextResponse
+  /** Pushes "room changed" to every client watching the room. */
+  readonly notifyRoomUpdated: (roomRevision: number) => Promise<void>
 }
 
 type RouteResolution =
@@ -72,6 +75,9 @@ export async function GET(
 
   const { roomId, participantId, transport, applyResponseCookies } =
     resolved.context
+
+  await settleExpiredDeadline(resolved.context)
+
   const response = await transport.loadParticipantSnapshot({
     roomId,
     participantId,
@@ -107,6 +113,9 @@ export async function POST(
 
   const { roomId, participantId, transport, applyResponseCookies } =
     resolved.context
+
+  await settleExpiredDeadline(resolved.context)
+
   const command: RealtimeClientCommand = {
     commandId: parsedBody.body.commandId as RealtimeClientCommandId,
     roomId,
@@ -123,7 +132,26 @@ export async function POST(
     receivedAt: new Date().toISOString(),
   })
 
+  if (response.status === 'accepted') {
+    await resolved.context.notifyRoomUpdated(response.roomRevision)
+  }
+
   return createJsonResponse(applyResponseCookies, response)
+}
+
+/**
+ * Server-owned clock: any participant request first settles a request or
+ * turn deadline that has passed (the player out of time loses), so a match
+ * cannot stall when one side stops answering.
+ */
+async function settleExpiredDeadline(context: ResolvedRealtimeRouteContext) {
+  const timeout = await context.transport.resolveDueTimeout({
+    roomId: context.roomId,
+  })
+
+  if (timeout.status === 'resolved') {
+    await context.notifyRoomUpdated(timeout.roomRevision)
+  }
 }
 
 async function resolveRealtimeRouteContext(
@@ -218,10 +246,11 @@ async function resolveRealtimeRouteContext(
 
   const profile = profileResult.data
   let storage
+  let dbClient: ReturnType<typeof createDbClient>
 
   try {
     const serviceEnv = getSupabaseServiceRoleEnv()
-    const dbClient = createDbClient(serviceEnv)
+    dbClient = createDbClient(serviceEnv)
     storage = createDbPersistedMatchSessionStorage(dbClient)
   } catch {
     return {
@@ -287,6 +316,8 @@ async function resolveRealtimeRouteContext(
         engineAdapters: matchEngineAdapters,
       }),
       applyResponseCookies,
+      notifyRoomUpdated: (roomRevision) =>
+        broadcastMatchRoomUpdated(dbClient, roomIdResult.roomId, roomRevision),
     },
   }
 }

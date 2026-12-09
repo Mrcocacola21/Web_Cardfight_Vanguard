@@ -65,6 +65,15 @@ import {
   type TransitionTimingWindow,
 } from '../transitions/transition'
 import {
+  grantedKeywordFlag,
+  hasGrantedKeyword,
+  restrictionFlag,
+} from '../transitions/piece-state-flags'
+import {
+  resolveDeckOutLoss,
+  shouldResolveDeckOutLoss,
+} from '../transitions/deck-out'
+import {
   createPieceMovedEvents,
   resolveZoneTransferSequence,
 } from '../transitions/zone-transfer'
@@ -83,6 +92,7 @@ import type {
   ScriptCardFilter,
   ScriptCondition,
   ScriptPlayer,
+  ScriptStep,
   ScriptSubjectFilter,
   ScriptTargetRef,
   ScriptZone,
@@ -113,7 +123,28 @@ const AUTO_TRIGGER_BINDINGS: Readonly<
   attack: { eventType: 'battle.attack_declared', point: 'battle.attack' },
   boost: { eventType: 'battle.boost_declared', point: 'battle.boost' },
   guard: { eventType: 'battle.guard_declared', point: 'battle.guard' },
+  drive_check: {
+    eventType: 'battle.drive_checked',
+    point: 'battle.drive_check',
+  },
+  damage_check: {
+    eventType: 'battle.damage_checked',
+    point: 'battle.damage_check',
+  },
+  put_into_soul: { eventType: 'piece.moved', point: 'zone.transfer' },
+  end_of_turn: { eventType: 'turn.ended', point: 'turn.end' },
 }
+
+/**
+ * Triggers whose events the engine does not attribute to a card, so the
+ * runtime collects their abilities itself (like watchers).
+ */
+const RUNTIME_COLLECTED_TRIGGERS: ReadonlySet<ScriptAutoTrigger> = new Set([
+  'drive_check',
+  'damage_check',
+  'put_into_soul',
+  'end_of_turn',
+])
 
 export class CardScriptLoadError extends Error {
   readonly issues: readonly (CardScriptIssue & { readonly cardId?: string })[]
@@ -265,8 +296,9 @@ export function createCardScriptRuntime(
   const watchers = Array.from(abilitiesById.values()).filter(
     (compiled) =>
       compiled.ability.type === 'AUTO' &&
-      compiled.ability.subject !== undefined &&
-      compiled.ability.subject !== 'this',
+      ((compiled.ability.subject !== undefined &&
+        compiled.ability.subject !== 'this') ||
+        RUNTIME_COLLECTED_TRIGGERS.has(compiled.ability.on!)),
   )
   const replacementsByCard = new Map(
     Array.from(staticByCard, ([cardId, abilities]) => [
@@ -483,6 +515,8 @@ function toReplacementRule(ability: ScriptAbility): PieceReplacementRule {
         : destination,
     ...(destination === 'deck_top' ? { toPosition: 'top' as const } : {}),
     ...(ability.zones === undefined ? {} : { whileInZoneKinds: ability.zones }),
+    ...(ability.optional === true ? { optional: true } : {}),
+    ...(ability.text === undefined ? {} : { prompt: ability.text }),
   }
 }
 
@@ -503,19 +537,20 @@ function collectWatcherCandidates(
     return []
   }
 
-  const subjects = subjectsOfEvent(triggerSource.event)
+  const subjects = subjectsOfEvent(state, triggerSource.event)
 
-  if (subjects.length === 0) {
+  if (subjects.length === 0 && triggerSource.event.type !== 'turn.ended') {
     return []
   }
+
+  const index = buildGameStateIndex(state)
 
   return state.pieces.flatMap((piece) =>
     watchers
       .filter(
         (watcher) =>
           piece.effectDefinitionIds?.includes(watcher.definition.id) === true &&
-          // Events about the watcher itself come through the normal path.
-          !subjects.includes(piece.pieceId) &&
+          isWatchingFrom(index, piece.pieceId, watcher, subjects) &&
           (watcher.definition.applicability.formatIds === undefined ||
             watcher.definition.applicability.formatIds.includes(
               state.formatId,
@@ -548,6 +583,7 @@ function applyContinuousEffects(
   continuousByCard: ReadonlyMap<string, readonly ScriptAbility[]>,
 ): GameState {
   const totals = new Map<PieceId, { power: number; critical: number }>()
+  const flagsByPiece = new Map<PieceId, Set<string>>()
   const index = buildGameStateIndex(state)
 
   for (const piece of state.pieces) {
@@ -587,6 +623,22 @@ function applyContinuousEffects(
       }
 
       for (const step of ability.effect ?? []) {
+        if (step.do === 'restrict' || step.do === 'grant') {
+          for (const target of resolveTargetIn(
+            state,
+            context,
+            {},
+            step.target,
+          )) {
+            if (isOnBoard(state, target)) {
+              const flags = flagsByPiece.get(target) ?? new Set<string>()
+              flags.add(continuousFlagOf(step))
+              flagsByPiece.set(target, flags)
+            }
+          }
+          continue
+        }
+
         if (step.do !== 'power' && step.do !== 'critical') {
           continue
         }
@@ -611,7 +663,11 @@ function applyContinuousEffects(
   const seen = new Set<PieceId>()
   const pieceStates = state.pieceStates.map((pieceState) => {
     seen.add(pieceState.pieceId)
-    const next = withContinuous(pieceState, totals.get(pieceState.pieceId))
+    const next = withContinuous(
+      pieceState,
+      totals.get(pieceState.pieceId),
+      flagsByPiece.get(pieceState.pieceId),
+    )
 
     if (next !== pieceState) {
       changed = true
@@ -620,14 +676,25 @@ function applyContinuousEffects(
     return next
   })
 
-  for (const [pieceId, total] of totals) {
-    if (seen.has(pieceId) || (total.power === 0 && total.critical === 0)) {
+  for (const pieceId of new Set([...totals.keys(), ...flagsByPiece.keys()])) {
+    const total = totals.get(pieceId)
+    const flags = flagsByPiece.get(pieceId)
+
+    if (
+      seen.has(pieceId) ||
+      ((total === undefined || (total.power === 0 && total.critical === 0)) &&
+        (flags === undefined || flags.size === 0))
+    ) {
       continue
     }
 
     changed = true
     pieceStates.push(
-      withContinuous({ pieceId, orientation: 'stand', flags: [] }, total),
+      withContinuous(
+        { pieceId, orientation: 'stand', flags: [] },
+        total,
+        flags,
+      ),
     )
   }
 
@@ -637,13 +704,18 @@ function applyContinuousEffects(
 function withContinuous(
   pieceState: GamePieceStatusState,
   total: { readonly power: number; readonly critical: number } | undefined,
+  flagSet: ReadonlySet<string> | undefined,
 ): GamePieceStatusState {
   const power = total?.power ?? 0
   const critical = total?.critical ?? 0
+  const flags = flagSet === undefined ? [] : [...flagSet].sort()
+  const currentFlags = pieceState.continuousFlags ?? []
 
   if (
     (pieceState.continuousPowerModifier ?? 0) === power &&
-    (pieceState.continuousCriticalModifier ?? 0) === critical
+    (pieceState.continuousCriticalModifier ?? 0) === critical &&
+    currentFlags.length === flags.length &&
+    currentFlags.every((flag, index) => flag === flags[index])
   ) {
     return pieceState
   }
@@ -651,6 +723,7 @@ function withContinuous(
   const {
     continuousPowerModifier: _power,
     continuousCriticalModifier: _critical,
+    continuousFlags: _flags,
     ...rest
   } = pieceState
 
@@ -658,7 +731,16 @@ function withContinuous(
     ...rest,
     ...(power === 0 ? {} : { continuousPowerModifier: power }),
     ...(critical === 0 ? {} : { continuousCriticalModifier: critical }),
+    ...(flags.length === 0 ? {} : { continuousFlags: flags }),
   }
+}
+
+function continuousFlagOf(
+  step: Extract<ScriptStep, { readonly do: 'restrict' | 'grant' }>,
+): string {
+  return step.do === 'restrict'
+    ? restrictionFlag(step.restriction)
+    : grantedKeywordFlag(step.keyword)
 }
 
 // ---------------------------------------------------------------------------
@@ -1116,16 +1198,58 @@ function executeStep(
   switch (step.do) {
     case 'choose':
       return executeChoose(execution, step, role, resume)
-    case 'move':
+    case 'move': {
+      const pieceIds = resolveTarget(execution, step.target).filter(
+        (pieceId) => zoneKindOf(execution.state, pieceId) !== 'vanguard_circle',
+      )
+
+      if (step.order !== 'choose' || pieceIds.length < 2) {
+        return movePieces(execution, pieceIds, step.to, moveReason(step.to))
+      }
+
+      if (resume === undefined) {
+        return {
+          kind: 'pause',
+          request: {
+            type: 'choose.pieces',
+            responderPlayerId: context.controllerId,
+            purpose: 'effect',
+            visibility: 'responder-only',
+            minSelections: pieceIds.length,
+            maxSelections: pieceIds.length,
+            eligiblePieceIds: pieceIds,
+            allowPass: false,
+            prompt:
+              step.to === 'deck_top'
+                ? 'Put the cards in order: the first card you pick ends up on top of the deck.'
+                : step.to === 'deck_bottom'
+                  ? 'Put the cards in order: the first card you pick goes under first; the last one ends up at the very bottom.'
+                  : 'Put the cards in order: they move in the order you pick them.',
+          },
+        }
+      }
+
+      const ordered = readSelection(
+        resume,
+        pieceIds,
+        pieceIds.length,
+        pieceIds.length,
+      )
+
+      if (!ordered.ok) {
+        return ordered
+      }
+
+      // deck_top inserts each card at position 0, so the last one moved ends on top.
       return movePieces(
         execution,
-        resolveTarget(execution, step.target).filter(
-          (pieceId) =>
-            zoneKindOf(execution.state, pieceId) !== 'vanguard_circle',
-        ),
+        step.to === 'deck_top'
+          ? [...ordered.pieceIds].reverse()
+          : ordered.pieceIds,
         step.to,
         moveReason(step.to),
       )
+    }
     case 'retire':
       return movePieces(
         execution,
@@ -1155,6 +1279,18 @@ function executeStep(
         } as Partial<GameEvent>)
       }
       return { kind: 'next' }
+    case 'restrict':
+    case 'grant': {
+      // Until end of turn: turn cleanup drops every non-permanent flag.
+      const flag = continuousFlagOf(step)
+
+      for (const pieceId of onBoard(execution, step.target)) {
+        execution.state = upsertPieceStatus(execution.state, pieceId, {
+          addFlags: [flag as GamePieceStatusState['flags'][number]],
+        })
+      }
+      return { kind: 'next' }
+    }
     case 'power':
     case 'critical':
       for (const pieceId of onBoard(execution, step.target)) {
@@ -1605,6 +1741,7 @@ function movePieces(
   reason: ZoneTransferReason,
 ): StepOutcome {
   const intents: ZoneTransferIntent[] = []
+  const reorders: { readonly pieceId: PieceId; readonly zoneId: ZoneId }[] = []
 
   for (const pieceId of pieceIds) {
     const zoneKind =
@@ -1614,11 +1751,15 @@ function movePieces(
     const to = ownerZone(execution.state, pieceId, zoneKind)
     const fromZoneId = zoneIdOf(execution.state, pieceId)
 
-    if (
-      to === undefined ||
-      fromZoneId === undefined ||
-      fromZoneId === to.zoneId
-    ) {
+    if (to === undefined || fromZoneId === undefined) {
+      continue
+    }
+
+    if (fromZoneId === to.zoneId) {
+      // "Put the rest on the bottom of your deck" from a look at its top.
+      if (zoneKind === 'deck') {
+        reorders.push({ pieceId, zoneId: to.zoneId })
+      }
       continue
     }
 
@@ -1631,6 +1772,30 @@ function movePieces(
           : { zoneId: to.zoneId },
       reason,
     })
+  }
+
+  for (const { pieceId, zoneId } of reorders) {
+    execution.state = {
+      ...execution.state,
+      zones: execution.state.zones.map((candidate) => {
+        if (candidate.zoneId !== zoneId) {
+          return candidate
+        }
+
+        const moving = candidate.occupants.find(
+          (occupant) => occupant.pieceId === pieceId,
+        )!
+        const rest = candidate.occupants.filter(
+          (occupant) => occupant.pieceId !== pieceId,
+        )
+
+        return {
+          ...candidate,
+          occupants:
+            destination === 'deck_top' ? [moving, ...rest] : [...rest, moving],
+        }
+      }),
+    }
   }
 
   return transfer(execution, intents) ?? { kind: 'next' }
@@ -1652,6 +1817,33 @@ function moveTopOfDeck(
       'invalid_action_reference',
       `Player ${playerId} has no deck/${destination} zone.`,
     )
+  }
+
+  if (reason === 'draw' && shouldResolveDeckOutLoss(deck, count)) {
+    // Drawing from a deck without enough cards loses the game, as for a
+    // rules draw; the rest of the ability does not resolve.
+    const deckOut = resolveDeckOutLoss({
+      transitionId: execution.transitionId,
+      currentState: execution.state,
+      playerId,
+      fromZoneId: deck.zoneId,
+      requiredCount: count,
+      availableCount: deck.occupants.length,
+      reason,
+      ...(execution.context.sourceActionId === undefined
+        ? {}
+        : { sourceActionId: execution.context.sourceActionId }),
+      startingSequence: execution.nextSequence,
+    })
+
+    if (!deckOut.ok) {
+      return failure(deckOut.code, deckOut.message)
+    }
+
+    execution.state = deckOut.state
+    execution.events.push(...deckOut.events)
+    execution.nextSequence += deckOut.events.length
+    return { kind: 'next', pc: Number.MAX_SAFE_INTEGER }
   }
 
   const intents = deck.occupants.slice(0, count).map((occupant) => ({
@@ -1962,9 +2154,27 @@ function listEligiblePieces(
           (pieceId) => zoneIdOf(state, pieceId) !== undefined,
         )
 
-  return pool.filter((pieceId) =>
-    matchesFilter(state, context, pieceId, step.filter),
+  return pool.filter(
+    (pieceId) =>
+      matchesFilter(state, context, pieceId, step.filter) &&
+      !isResistingChoice(state, context, pieceId),
   )
+}
+
+/** [Resist]: your opponent's card effects cannot choose this unit. */
+function isResistingChoice(
+  state: GameState,
+  context: QueryContext,
+  pieceId: PieceId,
+): boolean {
+  if (!hasGrantedKeyword(state, pieceId, 'resist')) {
+    return false
+  }
+
+  const piece = state.pieces.find((candidate) => candidate.pieceId === pieceId)
+  const controller = piece?.controllerPlayerId ?? piece?.ownerPlayerId
+
+  return controller !== undefined && controller !== context.controllerId
 }
 
 function selectorList(step: ChooseStep): readonly ScriptZoneSelector[] {
@@ -2102,9 +2312,51 @@ function isOnBoard(state: GameState, pieceId: PieceId): boolean {
   return kind !== undefined && BOARD_ZONES.includes(kind)
 }
 
-/** Pieces the triggering event is about (ride/call/attack/boost/guard). */
-function subjectsOfEvent(event: GameEvent): readonly PieceId[] {
+/**
+ * Whether a bound card can react to an event from where it is. Watchers act
+ * from the field (or their `zones`); `this`-subject abilities collected by
+ * the runtime fire for the event's own cards wherever they are.
+ */
+function isWatchingFrom(
+  index: ReturnType<typeof buildGameStateIndex>,
+  pieceId: PieceId,
+  watcher: CompiledAbility,
+  subjects: readonly PieceId[],
+): boolean {
+  const { ability } = watcher
+  const subject = ability.subject ?? 'this'
+  const runtimeCollected = RUNTIME_COLLECTED_TRIGGERS.has(ability.on!)
+
+  if (ability.on !== 'end_of_turn' && subject === 'this') {
+    return runtimeCollected && subjects.includes(pieceId)
+  }
+
+  // Events about the watcher itself come through the normal path.
+  if (!runtimeCollected && subjects.includes(pieceId)) {
+    return false
+  }
+
+  const kind = findPieceLocation(index, pieceId)?.zone.kind
+  const zones: readonly string[] = ability.zones ?? BOARD_ZONES
+
+  return kind !== undefined && zones.includes(kind)
+}
+
+/** Pieces the triggering event is about. */
+function subjectsOfEvent(
+  state: GameState,
+  event: GameEvent,
+): readonly PieceId[] {
   switch (event.type) {
+    case 'battle.drive_checked':
+    case 'battle.damage_checked':
+      return event.revealedCards.map((card) => card.pieceId)
+    case 'piece.moved': {
+      const zone = state.zones.find(
+        (candidate) => candidate.zoneId === event.to.zoneId,
+      )
+      return zone?.kind === 'soul' ? [event.pieceId] : []
+    }
     case 'card.rode':
     case 'card.called':
       return [event.pieceId]
@@ -2129,8 +2381,21 @@ function resolveTriggerSubjects(
   event: GameEvent,
 ): readonly PieceId[] | undefined {
   const { ability } = context.compiled
-  const subjects = subjectsOfEvent(event)
   const subjectKind = ability.subject ?? 'this'
+
+  if (ability.on === 'end_of_turn') {
+    if (event.type !== 'turn.ended') {
+      return undefined
+    }
+
+    const mine = event.turnPlayerId === context.controllerId
+    const matches =
+      subjectKind === 'any' || (subjectKind === 'this' ? mine : !mine)
+
+    return matches ? [] : undefined
+  }
+
+  const subjects = subjectsOfEvent(state, event)
 
   if (subjectKind === 'this') {
     return subjects.includes(context.sourcePieceId)
